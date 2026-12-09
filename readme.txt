@@ -61,6 +61,8 @@ Everything above is free. Marquezy Pro (Settings → Marquezy → Pro) adds:
 * view limits per visitor;
 * schedule, audience and scroll-driven motion for the Marquee block.
 
+[Compare plans and prices](https://www.spacenerd.space/marquezy/#pricing)
+
 == Installation ==
 
 1. In your dashboard, go to Plugins → Add New, search for "Marquezy" and click Install, then Activate.
