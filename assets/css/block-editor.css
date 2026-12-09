@@ -175,3 +175,23 @@
 .marquezy-preview-paused .marquezy-track {
 	animation-play-state: paused !important;
 }
+
+/* Space above toggles that follow other controls in a panel */
+.components-base-control + .marquezy-toggle-gap,
+.marquezy-seg-control + .marquezy-toggle-gap {
+	margin-top: 16px;
+}
+
+/* Logos while editing a row: small, side by side with the phrases list */
+.marquezy-row__phrases > .wp-block-image,
+.marquezy-row__phrases > .wp-block-gallery {
+	margin: 6px 0 !important;
+}
+.marquezy-row__phrases > .wp-block-image img {
+	width: auto !important;
+	max-height: 64px;
+}
+.marquezy-row__phrases > .wp-block-gallery .wp-block-image img {
+	max-height: 64px;
+	object-fit: contain !important;
+}

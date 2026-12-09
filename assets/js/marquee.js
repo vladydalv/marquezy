@@ -7,7 +7,8 @@
  * JS only fills group A to cover the line width, mirrors it into B and sets --marquezy-duration.
  * One ResizeObserver per loop rebuilds when the line width or the content width (web fonts) changes.
  *
- * The global bar (#marquezy-bar) additionally gets placement, sticky, pause and close behavior.
+ * Bars (.marquezy-bar: the global bar #marquezy-bar and bars added by extensions) additionally get
+ * placement, sticky, pause and close behavior, configured by their data-marquezy-* attributes.
  * window.marquezy.initLoop(el) is used by the block editor preview.
  */
 ;(function () {
@@ -44,12 +45,17 @@
 		if (!cycle) return function () {};
 
 		var speedEl      = root.closest('[data-marquezy-speed]');
-		var speed        = Math.max(5, parseFloat(speedEl && speedEl.getAttribute('data-marquezy-speed')) || 60);
+		var speedDesktop = Math.max(5, parseFloat(speedEl && speedEl.getAttribute('data-marquezy-speed')) || 60);
+		var mobileEl     = root.closest('[data-marquezy-speed-mobile]');
+		var speedMobile  = mobileEl ? Math.max(5, parseFloat(mobileEl.getAttribute('data-marquezy-speed-mobile')) || speedDesktop) : 0;
 		var lastViewport = 0;
 		var lastCycle    = 0;
 		var frame        = 0;
 		var ro           = null;
 		var win          = root.ownerDocument.defaultView || window;
+		var mobileQuery  = speedMobile && win.matchMedia
+			? win.matchMedia('(max-width: ' + (parseInt(mobileEl.getAttribute('data-marquezy-bp'), 10) || 768) + 'px)')
+			: null;
 
 		function build() {
 			frame = 0;
@@ -60,6 +66,7 @@
 			if (viewport === lastViewport && cycleW === lastCycle) return;
 			lastViewport = viewport;
 			lastCycle    = cycleW;
+			var speed    = mobileQuery && mobileQuery.matches ? speedMobile : speedDesktop;
 
 			// Group A must be at least as wide as the line.
 			var need = Math.max(1, Math.ceil((viewport + 1) / cycleW)); // +1px: offsetWidth is rounded
@@ -87,6 +94,7 @@
 		}
 		if (io && root.ownerDocument === document) io.observe(root);
 		schedule();
+		if (watchSchedule) watchSchedule(root);
 
 		root.__marquezyDestroy = function () {
 			if (frame) win.cancelAnimationFrame(frame);
@@ -101,18 +109,39 @@
 		return root.__marquezyDestroy;
 	}
 
+	var watchSchedule = null; // set by the schedule code below
+
 	window.marquezy = { initLoop: initLoop };
 
 	/* ═══════════════════════════════════════
 	 * GLOBAL BAR
 	 * ═══════════════════════════════════════ */
-	function initGlobalBar(marquee) {
-		if (document.documentElement.classList.contains('marquezy-closed')) { // flagged in <head>
+	function isBarLike(el) {
+		return !!el && el.classList && (el.classList.contains('marquezy-bar') || el.classList.contains('marquezy-bar-placeholder'));
+	}
+
+	function initBar(marquee) {
+		if (marquee.__marquezyBar) return;
+		marquee.__marquezyBar = true;
+
+		// Pages cached before the update to 1.1.0 still carry the bar's 1.0.0 markup: its settings
+		// are in the "marquezyConfig" global instead of data attributes.
+		var legacy = (!marquee.hasAttribute('data-marquezy-flag') && window.marquezyConfig) || {};
+
+		var flag = marquee.getAttribute('data-marquezy-flag') || 'marquezy-closed';
+		if (document.documentElement.classList.contains(flag)) { // flagged in <head>
 			marquee.remove();
 			return;
 		}
 
-		var cfg      = window.marquezyConfig || {};
+		var cfg = {
+			stickyMode:     marquee.getAttribute('data-marquezy-sticky') || legacy.stickyMode || 'scroll',
+			headerSelector: marquee.getAttribute('data-marquezy-header') || legacy.headerSelector || '',
+			closePersist:   marquee.getAttribute('data-marquezy-persist') || legacy.closePersist || 'session',
+			contentHash:    marquee.getAttribute('data-marquezy-hash') || legacy.contentHash || '',
+			closeKey:       marquee.getAttribute('data-marquezy-key') || 'marquezy_closed'
+		};
+		var pos      = marquee.getAttribute('data-marquezy-pos');
 		var cleanups = [];
 		var HEADER_SELECTORS = [
 			'header.wp-block-template-part',
@@ -122,6 +151,12 @@
 			'header[role="banner"]', 'body > header', 'header'
 		];
 
+		// Removes the bar and everything it attached (also used by extensions).
+		marquee.__marquezyRemove = function () {
+			while (cleanups.length) cleanups.pop()();
+			marquee.remove();
+		};
+
 		var header = place();
 		cleanups.push(initLoop(marquee));
 		initSticky();
@@ -130,7 +165,7 @@
 
 		/* Placement */
 		function isHeaderCandidate(el) {
-			return el !== marquee &&
+			return el !== marquee && !isBarLike(el) &&
 				!el.contains(marquee) &&
 				!marquee.contains(el) &&
 				!el.closest('main, article, [role="main"]');
@@ -153,14 +188,20 @@
 		}
 
 		function place() {
-			// Placed by the server right after the header template part.
-			if (marquee.getAttribute('data-marquezy-pos') === 'header') {
-				return marquee.previousElementSibling;
+			// Placed by the server right after the header template part (after other bars placed there).
+			if (pos === 'header') {
+				var prev = marquee.previousElementSibling;
+				while (isBarLike(prev)) prev = prev.previousElementSibling;
+				return prev;
 			}
+			// Other positions (set by extensions) stay where they were printed and do not follow the header.
+			if (pos !== 'body' && pos !== 'footer') return null;
 			var h = findHeader();
 			if (h) {
-				if (h.nextElementSibling !== marquee) h.after(marquee);
-			} else if (marquee.getAttribute('data-marquezy-pos') === 'footer') {
+				var after = h;
+				while (isBarLike(after.nextElementSibling) && after.nextElementSibling !== marquee) after = after.nextElementSibling;
+				if (after.nextElementSibling !== marquee) after.after(marquee);
+			} else if (pos === 'footer') {
 				document.body.prepend(marquee);
 			}
 			return h;
@@ -277,13 +318,12 @@
 			btn.addEventListener('click', function (e) {
 				e.preventDefault();
 				persistClose();
-				while (cleanups.length) cleanups.pop()();
-				marquee.remove();
+				marquee.__marquezyRemove();
 			}, { once: true });
 		}
 
 		function persistClose() {
-			var k    = 'marquezy_closed';
+			var k    = cfg.closeKey;
 			var hash = cfg.contentHash || '';
 			try {
 				if ((cfg.closePersist || 'session') === 'session') {
@@ -299,8 +339,12 @@
 	/* ═══════════════════════════════════════
 	 * BOOT
 	 * ═══════════════════════════════════════ */
-	var bar = document.getElementById('marquezy-bar');
-	if (bar) initGlobalBar(bar);
+	var bars = document.querySelectorAll('.marquezy-bar');
+	for (var b = 0; b < bars.length; b++) initBar(bars[b]);
+	window.marquezy.initBar = initBar;
+	window.marquezy.removeBar = function (el) {
+		if (el && el.__marquezyRemove) el.__marquezyRemove(); else if (el) el.remove();
+	};
 
 	function initRows(scope) {
 		var loops = scope.querySelectorAll ? scope.querySelectorAll('.marquezy-row.marquezy-loop') : [];
@@ -310,6 +354,75 @@
 		if (scope.matches && scope.matches('.marquezy-row.marquezy-loop') && !scope.__marquezyDestroy) initLoop(scope);
 	}
 	initRows(document);
+
+	/* ═══════════════════════════════════════
+	 * SCHEDULE — start, end and "{countdown}" of the global bar
+	 * Checked here every second, so pages served from a cache follow the clock.
+	 * (Elements carry these attributes only when Marquezy itself applies the schedule.)
+	 * ═══════════════════════════════════════ */
+	(function () {
+		var SCHEDULED = '[data-marquezy-from], [data-marquezy-until]';
+		var COUNTERS  = '.marquezy-countdown[data-marquezy-to]';
+		var docs      = []; // documents with something to watch (the page; the editor's canvas)
+		var timer     = 0;
+
+		var dayLabel = (window.marquezyL10n && window.marquezyL10n.days) || '%dd';
+		function pad(n) { return (n < 10 ? '0' : '') + n; }
+		function format(ms) {
+			var sec  = Math.max(0, Math.floor(ms / 1000));
+			var days = Math.floor(sec / 86400);
+			sec %= 86400;
+			var time = pad(Math.floor(sec / 3600)) + ':' + pad(Math.floor(sec % 3600 / 60)) + ':' + pad(sec % 60);
+			return days ? dayLabel.replace('%d', days) + ' ' + time : time;
+		}
+		function remove(el) {
+			if (el.classList.contains('marquezy-bar')) {
+				window.marquezy.removeBar(el);
+				return;
+			}
+			var block = el.closest('.marquezy-block');
+			if (el.__marquezyDestroy) el.__marquezyDestroy();
+			el.remove();
+			// The global bar's row was the block's only content: no empty band left behind.
+			if (block && !block.querySelector('.marquezy-loop')) block.remove();
+		}
+		function tick() {
+			var now = Date.now();
+			docs = docs.filter(function (doc) { return !!doc.defaultView; });
+			docs.forEach(function (doc) {
+				var counters = doc.querySelectorAll(COUNTERS); // clones included
+				for (var i = 0; i < counters.length; i++) {
+					var text = format(+counters[i].getAttribute('data-marquezy-to') - now);
+					if (counters[i].textContent !== text) counters[i].textContent = text;
+				}
+				var list = doc.querySelectorAll(SCHEDULED);
+				for (var j = 0; j < list.length; j++) {
+					var el    = list[j];
+					var until = +el.getAttribute('data-marquezy-until');
+					if (until && now >= until) {
+						remove(el);
+						continue;
+					}
+					var from = +el.getAttribute('data-marquezy-from');
+					if (from && now >= from) {
+						el.removeAttribute('data-marquezy-from');
+						el.classList.remove('marquezy-bar--scheduled', 'marquezy-row--scheduled');
+					}
+				}
+			});
+		}
+		// Called for the page and for every line that starts later (inserted content, editor previews).
+		watchSchedule = function (root) {
+			var doc = root.ownerDocument || root;
+			if (docs.indexOf(doc) === -1) {
+				if (!doc.querySelector(SCHEDULED) && !doc.querySelector(COUNTERS)) return;
+				docs.push(doc);
+			}
+			tick();
+			if (!timer) timer = window.setInterval(tick, 1000);
+		};
+		watchSchedule(document);
+	})();
 
 	// Rows added later (page-builder previews, AJAX content, popups) start too.
 	if (typeof MutationObserver !== 'undefined' && document.body) {

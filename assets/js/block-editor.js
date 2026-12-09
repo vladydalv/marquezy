@@ -25,6 +25,8 @@
 	var PARENT        = 'marquezy/marquee';
 	var ROW           = 'marquezy/marquee-row';
 	var DATA          = window.marquezyBlockData || {};
+	/* The sidebar lives outside the editor canvas, where the block's stylesheet is not loaded. */
+	var PRO_BADGE     = { width: 'auto', height: 'auto', margin: '0 0 0 8px', padding: '2px 8px', borderRadius: '999px', background: 'var(--wp-admin-theme-color, #3858e9)', color: '#fff', fontSize: '11px', fontWeight: 600, lineHeight: '16px', textTransform: 'uppercase' };
 	var CTRL          = { __nextHasNoMarginBottom: true, __next40pxDefaultSize: true };
 
 	/* ═══ Separators (same markup as PHP marquezy_get_separator_html) ═══ */
@@ -95,8 +97,20 @@
 	function hasText( html ) {
 		var div = document.createElement( 'div' );
 		div.innerHTML = html;
-		return div.textContent.replace( / /g, '' ).trim() !== '';
+		return div.textContent.replace( / /g, '' ).trim() !== '' || !! div.querySelector( 'img' );
 	}
+
+	/* Logo frame from a core/image block (same markup as PHP marquezy_logo_frame) */
+	function logoHTML( b ) {
+		var a = b.attributes;
+		if ( ! a.url ) return '';
+		var img = '<img src="' + escAttr( a.url ) + '" alt="' + escAttr( a.alt || '' ) + '">';
+		if ( a.href ) {
+			img = '<a href="' + escAttr( a.href ) + '"' + ( a.linkTarget ? ' target="' + escAttr( a.linkTarget ) + '"' : '' ) + ( a.rel ? ' rel="' + escAttr( a.rel ) + '"' : '' ) + '>' + img + '</a>';
+		}
+		return '<span class="marquezy-logo">' + img + '</span>';
+	}
+	var hooks = wp.hooks;
 
 	/* ═══ Row defaults: chessboard directions + preset colors (PHP marquezy_row_presets) ═══ */
 	function rowDefaults( index ) {
@@ -149,17 +163,23 @@
 		return path.split( '.' ).reduce( function ( o, k ) { return o && o[ k ] !== undefined ? o[ k ] : undefined; }, obj );
 	}
 
-	function rowPreviewHtml( block, pause ) {
+	function rowPreviewHtml( block, pause, parentAttrs ) {
 		var a      = block.attributes;
-		var frames = block.innerBlocks
-			.filter( function ( b ) { return b.name === 'core/paragraph'; } )
-			.map( function ( b ) { return String( b.attributes.content || '' ); } )
-			.filter( hasText );
+		var frames = [];
+		block.innerBlocks.forEach( function ( b ) {
+			if ( b.name === 'core/paragraph' ) frames.push( String( b.attributes.content || '' ) );
+			else if ( b.name === 'core/image' ) frames.push( logoHTML( b ) );
+			else if ( b.name === 'core/gallery' ) b.innerBlocks.forEach( function ( img ) { frames.push( logoHTML( img ) ); } );
+		} );
+		frames = frames.filter( hasText );
+		// Extensions show their placeholders (e.g. countdowns) as they will appear.
+		frames = hooks.applyFilters( 'marquezy.blockPreviewFrames', frames, parentAttrs || {}, a );
 		if ( ! frames.length ) return '';
 
 		var cls = [ 'marquezy-row', 'marquezy-loop', 'marquezy-row--' + ( a.direction === 'right' ? 'right' : 'left' ) ];
 		if ( pause ) cls.push( 'marquezy-hover-pause' );
-		var css = '--marquezy-sep-size:' + a.separatorSize + 'px;--marquezy-gap:' + a.gap + 'px;';
+		if ( a.grayscale ) cls.push( 'marquezy-row--grayscale' );
+		var css = '--marquezy-sep-size:' + a.separatorSize + 'px;--marquezy-gap:' + a.gap + 'px;--marquezy-logo-h:' + ( a.imageHeight || 48 ) + 'px;';
 		if ( a.separatorColor ) css += '--marquezy-sep-color:' + a.separatorColor + ';';
 
 		// Block supports: preset slugs → classes, custom values → inline styles.
@@ -179,18 +199,20 @@
 		if ( shadow ) css += 'box-shadow:' + shadow + ';';
 
 		var cycle = frames.map( function ( f ) { return '<span class="marquezy-frame">' + f + '</span>' + sepHTML( a.separator || 'star' ); } ).join( '' );
-		return '<div class="' + cls.join( ' ' ) + '" style="' + escAttr( css ) + '"><div class="marquezy-track"><div class="marquezy-group"><div class="marquezy-cycle">' + cycle + '</div></div></div></div>';
+		return '<div class="' + escAttr( cls.join( ' ' ) ) + '" style="' + escAttr( css ) + '"><div class="marquezy-track"><div class="marquezy-group"><div class="marquezy-cycle">' + cycle + '</div></div></div></div>';
 	}
 
 	function blockPreviewHtml( a, rows ) {
-		var rendered = rows.map( function ( r ) { return rowPreviewHtml( r, a.pauseOnHover ); } ).filter( Boolean );
+		var rendered = rows.map( function ( r ) { return rowPreviewHtml( r, a.pauseOnHover, a ); } ).filter( Boolean );
 		if ( ! rendered.length ) return '';
 		var layout = a.layout === 'cross' && rendered.length < 2 ? 'tilt' : a.layout;
 		var angle  = layout === 'straight' ? 0 : a.angle;
 		var vars   = '--marquezy-row-gap:' + a.rowGap + 'px;';
 		if ( layout === 'cross' && a.crossPoint ) vars += '--marquezy-cross:' + a.crossPoint + 'cqw;--marquezy-cross-abs:' + Math.abs( a.crossPoint ) + 'cqw;';
 		vars += '--marquezy-angle:' + angle + 'deg;--marquezy-angle-abs:' + Math.abs( angle ) + 'deg;';
-		return '<div class="marquezy-block marquezy-block--' + layout + '" style="' + escAttr( vars ) + '" data-marquezy-speed="' + a.speed + '">'
+		if ( a.fadeEdges ) vars += '--marquezy-fade:' + a.fadeWidth + '%;';
+		var mobile = a.speedMobile >= 10 ? ' data-marquezy-speed-mobile="' + escAttr( a.speedMobile ) + '" data-marquezy-bp="' + escAttr( DATA.mobileBreakpoint || 768 ) + '"' : '';
+		return '<div class="marquezy-block marquezy-block--' + escAttr( layout ) + ( a.fadeEdges ? ' marquezy-block--fade' : '' ) + '" style="' + escAttr( vars ) + '" data-marquezy-speed="' + escAttr( a.speed ) + '"' + mobile + '>'
 			+ '<div class="marquezy-stage"><div class="marquezy-rows">' + rendered.join( '' ) + '</div></div></div>';
 	}
 
@@ -346,21 +368,68 @@
 					value: a.rowGap, min: 0, max: 80,
 					allowReset: true, resetFallbackValue: 0,
 					onChange: function ( v ) { set( { rowGap: typeof v === 'number' ? v : 0 } ); }
-				} ) ) ),
-
-			! isGlobal && el( C.PanelBody, { title: __( 'Animation', 'marquezy' ) },
-				el( C.RangeControl, Object.assign( {}, CTRL, {
-					label: __( 'Speed (px/s)', 'marquezy' ),
-					value: a.speed, min: 10, max: 300, step: 5,
-					allowReset: true, resetFallbackValue: 60,
-					onChange: function ( v ) { set( { speed: typeof v === 'number' ? v : 60 } ); }
 				} ) ),
 				el( C.ToggleControl, {
 					__nextHasNoMarginBottom: true,
-					label: __( 'Pause on hover', 'marquezy' ),
-					checked: !! a.pauseOnHover,
-					onChange: function ( v ) { set( { pauseOnHover: v } ); }
-				} ) ) );
+					className: 'marquezy-toggle-gap',
+					label: __( 'Fade out at the edges', 'marquezy' ),
+					checked: !! a.fadeEdges,
+					onChange: function ( v ) { set( { fadeEdges: v } ); }
+				} ),
+				a.fadeEdges && el( C.RangeControl, Object.assign( {}, CTRL, {
+					label: __( 'Fade width (%)', 'marquezy' ),
+					value: a.fadeWidth, min: 2, max: 40,
+					allowReset: true, resetFallbackValue: 10,
+					onChange: function ( v ) { set( { fadeWidth: typeof v === 'number' ? v : 10 } ); }
+				} ) ) ),
+
+			! isGlobal && el( C.PanelBody, { title: __( 'Animation', 'marquezy' ) },
+				/**
+				 * Controls of the block's Animation panel (extensions add their own modes).
+				 *
+				 * @param {Element[]} controls
+				 * @param {Object}    props    The block's edit props.
+				 */
+				hooks.applyFilters( 'marquezy.blockAnimationControls', [
+					el( C.RangeControl, Object.assign( {}, CTRL, {
+						key: 'speed',
+						label: __( 'Speed (px/s)', 'marquezy' ),
+						value: a.speed, min: 10, max: 300, step: 5,
+						allowReset: true, resetFallbackValue: 60,
+						onChange: function ( v ) { set( { speed: typeof v === 'number' ? v : 60 } ); }
+					} ) ),
+					el( C.ToggleControl, {
+						key: 'mobile',
+						__nextHasNoMarginBottom: true,
+						className: 'marquezy-toggle-gap',
+						label: __( 'Own speed on mobile', 'marquezy' ),
+						checked: a.speedMobile >= 10,
+						onChange: function ( v ) { set( { speedMobile: v ? a.speed : 0 } ); }
+					} ),
+					a.speedMobile >= 10 && el( C.RangeControl, Object.assign( {}, CTRL, {
+						key: 'speed-mobile',
+						label: __( 'Speed on mobile (px/s)', 'marquezy' ),
+						help: sprintf(
+							/* translators: %d: mobile breakpoint in pixels */
+							__( 'Screens up to %dpx wide (the mobile breakpoint in Marquezy settings).', 'marquezy' ), DATA.mobileBreakpoint || 768 ),
+						value: a.speedMobile, min: 10, max: 300, step: 5,
+						onChange: function ( v ) { set( { speedMobile: typeof v === 'number' ? Math.max( 10, v ) : a.speed } ); }
+					} ) ),
+					el( C.ToggleControl, {
+						key: 'pause',
+						__nextHasNoMarginBottom: true,
+						className: 'marquezy-toggle-gap',
+						label: __( 'Pause on hover', 'marquezy' ),
+						checked: !! a.pauseOnHover,
+						onChange: function ( v ) { set( { pauseOnHover: v } ); }
+					} )
+				], props ) ),
+			DATA.pro && ! DATA.pro.active && el( C.PanelBody, {
+				title: __( 'Schedule & audience', 'marquezy' ), initialOpen: false, className: 'marquezy-pro-panel',
+				icon: el( 'span', { className: 'marquezy-pro-badge', style: PRO_BADGE }, __( 'Pro', 'marquezy' ) )
+			},
+				el( 'p', null, __( 'Show the block from one date to another with a message after the end, only to chosen visitors, or move it by scrolling.', 'marquezy' ) ),
+				el( C.Button, { variant: 'secondary', href: DATA.pro.url, target: '_blank', rel: 'noopener', __next40pxDefaultSize: true }, __( 'Get Pro', 'marquezy' ) ) ) );
 
 		var toolbar = el( BE.BlockControls, { group: 'block' },
 			el( C.ToolbarGroup, null,
@@ -398,9 +467,13 @@
 		var index = useSelect( function ( select ) { return select( 'core/block-editor' ).getBlockIndex( clientId ); }, [ clientId ] );
 		var separator = a.separator || 'star';
 
+		var hasLogos = useSelect( function ( select ) {
+			return select( 'core/block-editor' ).getBlocks( clientId ).some( function ( b ) { return b.name === 'core/image' || b.name === 'core/gallery'; } );
+		}, [ clientId ] );
+
 		var blockProps = BE.useBlockProps( { className: 'marquezy-row marquezy-row--' + a.direction + ' is-editing' } );
 		var innerProps = BE.useInnerBlocksProps( { className: 'marquezy-row__phrases' }, {
-			allowedBlocks: [ 'core/paragraph' ],
+			allowedBlocks: [ 'core/paragraph', 'core/image', 'core/gallery' ],
 			template: [ [ 'core/paragraph', { placeholder: __( 'Phrase…', 'marquezy' ) } ] ],
 			templateLock: false
 		} );
@@ -418,6 +491,21 @@
 					],
 					onChange: function ( v ) { set( { direction: v } ); }
 				} ) ),
+			hasLogos && el( C.PanelBody, { title: __( 'Logos', 'marquezy' ) },
+					el( Fragment, null,
+						el( C.RangeControl, Object.assign( {}, CTRL, {
+							label: __( 'Logo height (px)', 'marquezy' ),
+							value: a.imageHeight, min: 12, max: 240,
+							allowReset: true, resetFallbackValue: 48,
+							onChange: function ( v ) { set( { imageHeight: typeof v === 'number' ? v : 48 } ); }
+						} ) ),
+						el( C.ToggleControl, {
+							__nextHasNoMarginBottom: true,
+							className: 'marquezy-toggle-gap',
+							label: __( 'Grayscale, in color on hover', 'marquezy' ),
+							checked: !! a.grayscale,
+							onChange: function ( v ) { set( { grayscale: v } ); }
+						} ) ) ),
 			el( C.PanelBody, { title: __( 'Separator', 'marquezy' ), initialOpen: false },
 				el( SeparatorPicker, { value: separator, onChange: function ( v ) { set( { separator: v } ); } } ),
 				el( C.RangeControl, Object.assign( {}, CTRL, {
@@ -480,6 +568,9 @@
 						__( 'Row %d', 'marquezy' ), index + 1 ), el( 'span', { className: 'marquezy-row__dir' }, dirLabel ) ),
 				el( 'div', innerProps ) ) );
 	}
+
+	/* Controls for extensions, so their settings look the same as the block's own. */
+	window.marquezyBlockEditor = { Segmented: Segmented };
 
 	/* ═══ Registration (metadata comes from block.json on the server) ═══ */
 	wp.blocks.registerBlockType( PARENT, {

@@ -755,3 +755,78 @@
 .marquezy-preview-paused .marquezy-track {
 	animation-play-state: paused !important;
 }
+
+/* Tools: export / import */
+.marquezy-tools {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+/* Schedule: one date per line — a full date and time needs the width */
+.marquezy-dates {
+	display: grid;
+	gap: 12px;
+}
+.marquezy-date-field__row {
+	display: flex;
+	gap: 2px;
+	align-items: center;
+	min-width: 0;
+}
+.marquezy-date-field__dropdown {
+	flex: 1;
+	min-width: 0;
+}
+.marquezy-date-field__toggle.components-button {
+	justify-content: flex-start;
+	width: 100%;
+	max-width: 100%;
+	min-width: 0;
+	padding-inline: 8px;
+	overflow: hidden;
+	font-size: 12px;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.marquezy-date-field__toggle.is-empty {
+	color: #757575;
+}
+.marquezy-date-popover {
+	min-width: 280px;
+	padding: 16px;
+}
+
+/* ── Pro tab ── */
+.marquezy-pro-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+	gap: 20px 32px;
+	margin: 0;
+}
+.marquezy-pro-list dt {
+	font-weight: 600;
+}
+.marquezy-pro-list dd {
+	margin: 4px 0 0;
+	color: #757575;
+}
+
+.marquezy-pro-badge {
+	display: inline-block;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--wp-admin-theme-color, #3858e9);
+	color: #fff;
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 16px;
+	letter-spacing: .02em;
+	text-transform: uppercase;
+}
+.marquezy-pro-panel .marquezy-pro-badge {
+	margin-left: 8px;
+}
+.marquezy-pro-panel .marquezy-help {
+	margin-bottom: 12px;
+}

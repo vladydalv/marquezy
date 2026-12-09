@@ -19,9 +19,11 @@
 	var useLayoutEffect = wp.element.useLayoutEffect;
 	var useRef    = wp.element.useRef;
 	var C         = wp.components;
+	var hooks     = wp.hooks;
 	var BE        = wp.blockEditor;
 	var __        = wp.i18n.__;
 	var sprintf   = wp.i18n.sprintf;
+	var _x        = wp.i18n._x;
 	var decode    = wp.htmlEntities.decodeEntities;
 	var PHRASE    = 'marquezy/phrase';
 	var FORMATS   = [ 'core/bold', 'core/italic', 'core/link' ];
@@ -639,8 +641,15 @@
 	var ICON_PAUSE = '<svg class="marquezy-icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><svg class="marquezy-icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 5.5v13a1 1 0 0 0 1.5.87l10.4-6.5a1 1 0 0 0 0-1.74L9.5 4.63A1 1 0 0 0 8 5.5z"/></svg>';
 	var ICON_CLOSE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
-	function globalBarHtml( o, phrases ) {
+	function globalBarHtml( o, phrases, barId ) {
 		var frames = phrases.map( flatten ).filter( hasText );
+		// Extensions may change what the preview shows (e.g. fill in placeholders).
+		frames = hooks.applyFilters( 'marquezy.previewFrames', frames, o, barId || 'main' );
+		// "{countdown}": the time left until the end of the schedule, as on the site.
+		var end = siteTimeToMs( o.schedule_end );
+		frames = frames.map( function ( f ) {
+			return f.split( '{countdown}' ).join( end ? '<span class="marquezy-countdown">' + formatLeft( end - Date.now() ) + '</span>' : '' );
+		} ).filter( hasText );
 		if ( ! frames.length ) return '';
 		var style = '--marquezy-bg:' + ( cleanColor( o.bg_color ) || '#F06A8F' ) + ';--marquezy-color:' + ( cleanColor( o.text_color ) || '#FFFFFF' ) + ';--marquezy-link:' + ( cleanColor( o.link_color ) || '#5B2A4E' ) + ';'
 			+ '--marquezy-fs:' + o.font_size + 'px;--marquezy-fs-m:' + o.font_size_mobile + 'px;--marquezy-h:' + o.height + 'px;--marquezy-pv:' + o.padding_v + 'px;--marquezy-z:1;'
@@ -863,29 +872,364 @@
 			el( EditorLayout, { main: main, side: side } ) );
 	}
 
-	function storedPhrases() {
-		return data.options.phrases && ! Array.isArray( data.options.phrases ) ? data.options.phrases : {};
+	/* ═══════════════════════════════════════
+	 * Schedule — dates are stored as "YYYY-MM-DDTHH:mm" in the site's time zone;
+	 * the picker follows the site's date / time formats and week start (Settings → General).
+	 * ═══════════════════════════════════════ */
+	var DATES        = data.dates || {};
+	var dateSettings = wp.date && wp.date.getSettings ? wp.date.getSettings() : ( wp.date && wp.date.__experimentalGetSettings ? wp.date.__experimentalGetSettings() : null );
+	var DATE_FORMAT  = dateSettings && dateSettings.formats ? dateSettings.formats.date + ' ' + dateSettings.formats.time : 'Y-m-d H:i';
+	// 12- or 24-hour clock (the same check the post date picker uses).
+	var IS_12_HOUR   = /a(?!\\)/i.test( ( dateSettings && dateSettings.formats ? dateSettings.formats.time : '' ).toLowerCase().replace( /\\\\/g, '' ).split( '' ).reverse().join( '' ) );
+
+	function formatDate( value ) {
+		// format(), not dateI18n(): the stored value is already site time — no shift by the browser's time zone.
+		return value ? wp.date.format( DATE_FORMAT, value + ':00' ) : '';
+	}
+	// Site-time string → UTC milliseconds.
+	function siteTimeToMs( value ) {
+		var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec( value || '' );
+		return m ? Date.UTC( +m[ 1 ], +m[ 2 ] - 1, +m[ 3 ], +m[ 4 ], +m[ 5 ] ) - ( DATES.gmtOffset || 0 ) * 60000 : 0;
+	}
+	function pad2( n ) { return ( n < 10 ? '0' : '' ) + n; }
+	// Time left, as the countdown shows it: "2d 03:14:15".
+	function formatLeft( ms ) {
+		var sec  = Math.max( 0, Math.floor( ms / 1000 ) );
+		var days = Math.floor( sec / 86400 );
+		sec %= 86400;
+		var time = pad2( Math.floor( sec / 3600 ) ) + ':' + pad2( Math.floor( sec % 3600 / 60 ) ) + ':' + pad2( sec % 60 );
+		/* translators: %d: number of days, shown before the time left, e.g. "2d 03:14:15" */
+		return days ? sprintf( _x( '%dd', 'countdown days', 'marquezy' ), days ) + ' ' + time : time;
 	}
 
-	function initialRows() {
-		var stored = storedPhrases();
-		var map = {};
+	/* props: label, value, emptyText, onChange( 'YYYY-MM-DDTHH:mm' | '' ) */
+	function DateField( props ) {
+		return el( 'div', { className: 'marquezy-date-field' },
+			el( 'div', { className: 'marquezy-control-label' }, props.label ),
+			el( 'div', { className: 'marquezy-date-field__row' },
+				el( C.Dropdown, {
+					className: 'marquezy-date-field__dropdown',
+					popoverProps: { placement: 'left-start', offset: 36, shift: true },
+					renderToggle: function ( t ) {
+						return el( C.Button, {
+							variant: 'secondary',
+							className: 'marquezy-date-field__toggle' + ( props.value ? '' : ' is-empty' ),
+							icon: 'calendar-alt',
+							onClick: t.onToggle,
+							'aria-expanded': t.isOpen,
+							__next40pxDefaultSize: true
+						}, props.value ? formatDate( props.value ) : props.emptyText );
+					},
+					renderContent: function () {
+						return el( 'div', { className: 'marquezy-date-popover' },
+							el( C.DateTimePicker, {
+								currentDate: props.value ? props.value + ':00' : null,
+								is12Hour: IS_12_HOUR,
+								startOfWeek: DATES.startOfWeek,
+								onChange: function ( v ) { props.onChange( v ? String( v ).slice( 0, 16 ) : '' ); }
+							} ) );
+					}
+				} ),
+				props.value && el( C.Button, {
+					icon: 'no-alt',
+					size: 'small',
+					label: __( 'Clear', 'marquezy' ),
+					onClick: function () { props.onChange( '' ); }
+				} ) ) );
+	}
+
+	/* ═══════════════════════════════════════
+	 * Bar editor — the global bar, and any bar an extension adds (same settings).
+	 * Editable shape: { opts, rows: { lang: [ { id, html } ] }, pageItems, termItems, storedPhrases }.
+	 * ═══════════════════════════════════════ */
+	function barToEditable( options, selected ) {
+		var o      = Object.assign( {}, data.defaults, options || {} );
+		var stored = o.phrases && ! Array.isArray( o.phrases ) ? o.phrases : {};
+		var rows   = {};
 		data.languages.forEach( function ( lang ) {
 			var list = Array.isArray( stored[ lang.key ] ) ? stored[ lang.key ] : [];
-			map[ lang.key ] = list.length ? list.map( newRow ) : [ newRow( '' ) ];
+			rows[ lang.key ] = list.length ? list.map( newRow ) : [ newRow( '' ) ];
 		} );
-		return map;
+		delete o.phrases;
+		return {
+			opts: o,
+			rows: rows,
+			pageItems: ( selected && selected.pages ) || [],
+			termItems: ( selected && selected.terms ) || [],
+			storedPhrases: stored
+		};
 	}
 
+	function barToServer( bar ) {
+		var phrases = Object.assign( {}, bar.storedPhrases ); // keep languages that are no longer active
+		Object.keys( bar.rows ).forEach( function ( key ) {
+			phrases[ key ] = bar.rows[ key ].map( function ( r ) { return r.html; } ).filter( hasText );
+		} );
+		return Object.assign( {}, bar.opts, {
+			phrases: phrases,
+			rule_pages: bar.pageItems.map( function ( i ) { return i.id; } ),
+			rule_terms: bar.termItems.map( function ( i ) { return i.id; } )
+		} );
+	}
+
+	/**
+	 * props: bar (editable), onChange( updater( prevBar ) → nextBar ), barId, header (optional element above the preview).
+	 * Extensions: wp.hooks filters 'marquezy.barSections' (main column) and 'marquezy.barPanels' (sidebar).
+	 */
+	function BarEditor( props ) {
+		var bar  = props.bar;
+		var opts = bar.opts;
+		var rows = bar.rows;
+
+		function update( fn ) { props.onChange( fn ); }
+		function set( key ) {
+			return function ( value ) {
+				update( function ( prev ) {
+					var o = Object.assign( {}, prev.opts ); o[ key ] = value;
+					return Object.assign( {}, prev, { opts: o } );
+				} );
+			};
+		}
+		function setFlag( key ) { var s = set( key ); return function ( on ) { s( on ? 1 : 0 ); }; }
+		function setNumber( key ) {
+			var s = set( key );
+			return function ( v ) { var n = parseInt( v, 10 ); s( isNaN( n ) ? data.defaults[ key ] : n ); };
+		}
+		function setLangRows( key ) {
+			return function ( next ) {
+				update( function ( prev ) {
+					var r = Object.assign( {}, prev.rows ); r[ key ] = next;
+					return Object.assign( {}, prev, { rows: r } );
+				} );
+			};
+		}
+		function setItems( key ) {
+			return function ( items ) {
+				update( function ( prev ) { var n = Object.assign( {}, prev ); n[ key ] = items; return n; } );
+			};
+		}
+
+		var ctx = { barId: props.barId, bar: bar, opts: opts, set: set, setFlag: setFlag, setNumber: setNumber, update: update };
+
+		/* ── Content ── */
+		function listFor( lang ) {
+			return el( PhraseList, { key: props.barId + '-' + lang.key, rows: rows[ lang.key ], onChange: setLangRows( lang.key ) } );
+		}
+		var content = data.languages.length > 1
+			? el( C.TabPanel, {
+					className: 'marquezy-lang-tabs',
+					tabs: data.languages.map( function ( lang ) {
+						var count = rows[ lang.key ].filter( function ( r ) { return hasText( r.html ); } ).length;
+						return { name: lang.key, title: lang.name + ' (' + count + ')', className: 'marquezy-lang-tab' };
+					} )
+				}, function ( tab ) {
+					return listFor( data.languages.filter( function ( l ) { return l.key === tab.name; } )[ 0 ] );
+				} )
+			: listFor( data.languages[ 0 ] );
+
+		/* ── Where to show ── */
+		var mode       = opts.display_mode;
+		var hasRules   = bar.pageItems.length || bar.termItems.length || opts.rule_post_types.length || opts.rule_special.length;
+		var conditions = ( mode === 'include' || mode === 'exclude' ) && el( 'div', { className: 'marquezy-rules' },
+			el( 'h3', { className: 'marquezy-rules__title' }, mode === 'include' ? __( 'Show only on', 'marquezy' ) : __( 'Hide on', 'marquezy' ) ),
+			mode === 'include' && ! hasRules && el( C.Notice, { status: 'warning', isDismissible: false },
+				__( 'Nothing selected yet — the bar will not appear anywhere.', 'marquezy' ) ),
+			el( CheckboxGroup, {
+				id: 'marquezy-special-' + props.barId, label: __( 'Special pages', 'marquezy' ),
+				options: SPECIAL_OPTIONS, value: opts.rule_special, onChange: set( 'rule_special' )
+			} ),
+			el( CheckboxGroup, {
+				id: 'marquezy-post-types-' + props.barId, label: __( 'Post types', 'marquezy' ), help: __( 'Single views and archives of the selected types.', 'marquezy' ),
+				options: data.postTypes.map( function ( pt ) { return { value: pt.slug, label: pt.label }; } ),
+				value: opts.rule_post_types, onChange: set( 'rule_post_types' )
+			} ),
+			el( Grid, null,
+				el( EntityPicker, {
+					kind: 'post',
+					label: __( 'Specific pages & posts', 'marquezy' ),
+					placeholder: __( 'Search pages and posts…', 'marquezy' ),
+					emptyText: __( 'No pages selected.', 'marquezy' ),
+					items: bar.pageItems,
+					onChange: setItems( 'pageItems' )
+				} ),
+				el( EntityPicker, {
+					kind: 'term',
+					label: __( 'Categories, tags & terms', 'marquezy' ),
+					placeholder: __( 'Search terms…', 'marquezy' ),
+					emptyText: __( 'No terms selected.', 'marquezy' ),
+					items: bar.termItems,
+					onChange: setItems( 'termItems' )
+				} ) ) );
+
+		var sep = opts.separator !== 'none';
+		var previewLang = data.languages[ 0 ].key;
+		var scheduleStart = siteTimeToMs( opts.schedule_start );
+		var scheduleEnd   = siteTimeToMs( opts.schedule_end );
+
+		var main = [
+			props.header ? el( Fragment, { key: 'header' }, props.header ) : null,
+			el( 'div', { key: 'preview', className: 'marquezy-sticky-preview' },
+				el( LivePreview, {
+					flush: true,
+					html: globalBarHtml( opts, ( rows[ previewLang ] || [] ).map( function ( r ) { return r.html; } ), props.barId ),
+					emptyText: __( 'Add a phrase to see the preview.', 'marquezy' )
+				} ) ),
+			el( Section, {
+				key: 'phrases',
+				title: __( 'Phrases', 'marquezy' ),
+				subtitle: __( 'Each phrase scrolls as a separate item. Enter adds the next phrase; select text for bold, italic or a link (Ctrl+K searches your pages).', 'marquezy' )
+			}, content ),
+			el( Section, { key: 'where', title: __( 'Where to show', 'marquezy' ) },
+				el( C.RadioControl, {
+					label: __( 'Placement', 'marquezy' ),
+					hideLabelFromVision: true,
+					help: MODE_HELP[ mode ],
+					selected: mode,
+					options: [
+						{ label: __( 'Entire site', 'marquezy' ), value: 'all' },
+						{ label: __( 'Only on selected pages', 'marquezy' ), value: 'include' },
+						{ label: __( 'Everywhere except selected pages', 'marquezy' ), value: 'exclude' },
+						{ label: __( 'Only where the Marquee block is placed', 'marquezy' ), value: 'manual' }
+					].filter( function ( o ) { return o.value !== 'manual' || props.barId === 'main'; } ),
+					onChange: set( 'display_mode' )
+				} ),
+				conditions )
+		];
+
+		var side = [
+			el( C.PanelBody, { key: 'look', title: __( 'Appearance', 'marquezy' ), initialOpen: true },
+				el( ColorList, {
+					label: __( 'Colors', 'marquezy' ),
+					items: [
+						{ key: 'bg', label: __( 'Background', 'marquezy' ), value: opts.bg_color, resetTo: data.defaults.bg_color, onChange: set( 'bg_color' ) },
+						{ key: 'text', label: __( 'Text', 'marquezy' ), value: opts.text_color, resetTo: data.defaults.text_color, onChange: set( 'text_color' ) },
+						{ key: 'link', label: __( 'Links', 'marquezy' ), value: opts.link_color, resetTo: data.defaults.link_color, onChange: set( 'link_color' ) }
+					]
+				} ),
+				el( 'div', { className: 'marquezy-mini-grid' },
+					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Font, desktop', 'marquezy' ) + ' · ' + opts.font_size + 'px', value: opts.font_size, min: 8, max: 72, withInputField: false, onChange: setNumber( 'font_size' ) } ) ),
+					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Font, mobile', 'marquezy' ) + ' · ' + opts.font_size_mobile + 'px', value: opts.font_size_mobile, min: 8, max: 72, withInputField: false, onChange: setNumber( 'font_size_mobile' ) } ) ) ),
+				el( 'div', { className: 'marquezy-mini-grid' },
+					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Height', 'marquezy' ) + ' · ' + opts.height + 'px', value: opts.height, min: 20, max: 200, withInputField: false, onChange: setNumber( 'height' ) } ) ),
+					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Padding', 'marquezy' ) + ' · ' + opts.padding_v + 'px', value: opts.padding_v, min: 0, max: 60, withInputField: false, onChange: setNumber( 'padding_v' ) } ) ) ) ),
+
+			el( C.PanelBody, { key: 'anim', title: __( 'Animation & separator', 'marquezy' ), initialOpen: false },
+				el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Speed (px/s)', 'marquezy' ), value: opts.speed, min: 10, max: 300, step: 5, allowReset: true, resetFallbackValue: data.defaults.speed, onChange: setNumber( 'speed' ) } ) ),
+				el( SeparatorPicker, { value: opts.separator, onChange: set( 'separator' ) } ),
+				el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Space around separator (px)', 'marquezy' ), value: opts.gap, min: 0, max: 200, allowReset: true, resetFallbackValue: data.defaults.gap, onChange: setNumber( 'gap' ) } ) ),
+				sep && el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Separator size (px)', 'marquezy' ), value: opts.separator_size, min: 8, max: 48, allowReset: true, resetFallbackValue: data.defaults.separator_size, onChange: setNumber( 'separator_size' ) } ) ),
+				sep && el( ColorList, { items: [ { key: 'sep', label: __( 'Separator color', 'marquezy' ), value: opts.separator_color, fallback: opts.text_color, emptyLabel: __( 'Text color', 'marquezy' ), onChange: set( 'separator_color' ) } ] } ) ),
+
+			el( C.PanelBody, { key: 'behavior', title: __( 'Behavior', 'marquezy' ), initialOpen: false },
+				el( C.SelectControl, Object.assign( {}, CTRL, {
+					label: __( 'Sticky mode', 'marquezy' ),
+					help: STICKY_HELP[ opts.sticky_mode ],
+					value: opts.sticky_mode,
+					options: [
+						{ label: __( 'Scroll with content', 'marquezy' ), value: 'scroll' },
+						{ label: __( 'Always visible', 'marquezy' ), value: 'always' },
+						{ label: __( 'Smart', 'marquezy' ), value: 'smart' }
+					],
+					onChange: set( 'sticky_mode' )
+				} ) ),
+				el( C.ToggleControl, { __nextHasNoMarginBottom: true, label: __( 'Close button', 'marquezy' ), checked: !! opts.close_button, onChange: setFlag( 'close_button' ) } ),
+				!! opts.close_button && el( C.SelectControl, Object.assign( {}, CTRL, {
+					label: __( 'Remember closing for', 'marquezy' ),
+					value: opts.close_persist,
+					options: [
+						{ label: __( 'Browser session', 'marquezy' ), value: 'session' },
+						{ label: __( '1 day', 'marquezy' ), value: 'day' },
+						{ label: __( '1 week', 'marquezy' ), value: 'week' }
+					],
+					onChange: set( 'close_persist' )
+				} ) ),
+				el( C.ToggleControl, {
+					__nextHasNoMarginBottom: true,
+					label: __( 'Pause button', 'marquezy' ),
+					help: __( 'Lets visitors stop the animation (WCAG 2.2.2).', 'marquezy' ),
+					checked: !! opts.pause_button,
+					onChange: setFlag( 'pause_button' )
+				} ),
+				/**
+				 * The "Hide on mobile" control (extensions may offer a richer device choice instead).
+				 *
+				 * @param {Element} control
+				 * @param {Object}  ctx
+				 */
+				hooks.applyFilters( 'marquezy.deviceControl',
+					el( C.ToggleControl, { key: 'device', __nextHasNoMarginBottom: true, label: __( 'Hide on mobile', 'marquezy' ), checked: !! opts.hide_mobile, onChange: setFlag( 'hide_mobile' ) } ),
+					ctx ),
+				el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Mobile breakpoint (px)', 'marquezy' ), help: __( 'Also switches to the mobile font size.', 'marquezy' ), value: opts.mobile_breakpoint, min: 320, max: 1920, allowReset: true, resetFallbackValue: data.defaults.mobile_breakpoint, onChange: setNumber( 'mobile_breakpoint' ) } ) ) ),
+
+			el( C.PanelBody, { key: 'schedule', title: __( 'Schedule', 'marquezy' ), initialOpen: !! ( opts.schedule_start || opts.schedule_end ) },
+				/**
+				 * Controls of a bar's Schedule panel, keyed: 'dates', 'order' (end before start),
+				 * 'ended' (the end has passed), 'help'. Extensions add their own (days, hours…).
+				 *
+				 * @param {Element[]} controls
+				 * @param {Object}    ctx      { barId, opts, set, setFlag, setNumber, update }
+				 */
+				hooks.applyFilters( 'marquezy.scheduleControls', [
+					el( 'div', { key: 'dates', className: 'marquezy-dates' },
+						el( DateField, { label: __( 'Start', 'marquezy' ), emptyText: __( 'Now', 'marquezy' ), value: opts.schedule_start, onChange: set( 'schedule_start' ) } ),
+						el( DateField, { label: __( 'End', 'marquezy' ), emptyText: __( 'Never', 'marquezy' ), value: opts.schedule_end, onChange: set( 'schedule_end' ) } ) ),
+					scheduleStart && scheduleEnd && scheduleEnd <= scheduleStart
+						? el( C.Notice, { key: 'order', status: 'warning', isDismissible: false }, __( 'The end is before the start — the bar will not appear.', 'marquezy' ) )
+						: null,
+					scheduleEnd && scheduleEnd <= Date.now() && ! ( scheduleStart && scheduleEnd <= scheduleStart )
+						? el( C.Notice, { key: 'ended', status: 'warning', isDismissible: false }, __( 'The end has passed — the bar is no longer shown.', 'marquezy' ) )
+						: null,
+					el( 'p', { key: 'help', className: 'marquezy-control-help' },
+						/* translators: %s: the {countdown} placeholder */
+						sprintf( __( 'Write %s in a phrase to show the time left until the end.', 'marquezy' ), '{countdown}' ),
+						DATES.timezone ? ' ' + sprintf(
+							/* translators: %s: time zone name */
+							__( 'Times are in the site time zone (%s).', 'marquezy' ), DATES.timezone ) : '' )
+				].filter( Boolean ), ctx ) ),
+
+			el( C.PanelBody, { key: 'advanced', title: __( 'Advanced', 'marquezy' ), initialOpen: false },
+				props.barId === 'main' && el( C.TextControl, Object.assign( {}, CTRL, {
+					label: __( 'Header selector', 'marquezy' ),
+					help: __( 'The bar is placed right after this element. Empty = auto-detect.', 'marquezy' ),
+					placeholder: __( 'auto-detect', 'marquezy' ),
+					value: opts.header_selector,
+					spellCheck: false,
+					onChange: set( 'header_selector' )
+				} ) ),
+				el( C.TextControl, Object.assign( {}, CTRL, { type: 'number', label: __( 'z-index', 'marquezy' ), value: String( opts.z_index ), min: 1, onChange: setNumber( 'z_index' ) } ) ) )
+		];
+
+		side = hooks.applyFilters( 'marquezy.barPanels', side, ctx );
+		if ( data.pro && ! data.pro.active ) {
+			side = side.concat( [
+				el( ProPanel, { key: 'pro-audience', title: __( 'Audience', 'marquezy' ),
+					text: __( 'Show the bar only to logged-in or logged-out visitors, to certain roles, to a campaign link or by the WooCommerce cart.', 'marquezy' ) } ),
+				el( ProPanel, { key: 'pro-dynamic', title: __( 'Dynamic phrases', 'marquezy' ),
+					text: __( 'Latest posts or products as phrases, and the amount left until free shipping.', 'marquezy' ) } ),
+				el( ProPanel, { key: 'pro-frequency', title: __( 'Frequency', 'marquezy' ),
+					text: __( 'Limit how many times each visitor sees the bar.', 'marquezy' ) } )
+			] );
+		}
+
+		return el( EditorLayout, {
+			main: hooks.applyFilters( 'marquezy.barSections', main, ctx ),
+			side: side
+		} );
+	}
+
+	/* ═══════════════════════════════════════
+	 * App
+	 * Extensions (wp.hooks):
+	 *   'marquezy.initialState'  — filter: { key: value } kept by the app, saved with the settings
+	 *   'marquezy.tabs'          — filter: [ { name, title, render() } ]
+	 *   'marquezy.saveData'      — filter: REST /wp/v2/settings payload ( data, state )
+	 *   'marquezy.saved'         — action: ( response, api ) after a successful save
+	 * ═══════════════════════════════════════ */
 	function App() {
-		var optState   = useState( function () { var o = Object.assign( {}, data.options ); delete o.phrases; return o; } );
-		var opts       = optState[ 0 ], setOpts = optState[ 1 ];
-		var rowsState  = useState( initialRows );
-		var rows       = rowsState[ 0 ], setRows = rowsState[ 1 ];
-		var pagesState = useState( data.selected.pages || [] );
-		var pageItems  = pagesState[ 0 ], setPageItems = pagesState[ 1 ];
-		var termsState = useState( data.selected.terms || [] );
-		var termItems  = termsState[ 0 ], setTermItems = termsState[ 1 ];
+		var mainSt     = useState( function () { return barToEditable( data.options, data.selected ); } );
+		var mainBar    = mainSt[ 0 ], setMainBar = mainSt[ 1 ];
+		var extSt      = useState( function () { return hooks.applyFilters( 'marquezy.initialState', {} ); } );
+		var ext        = extSt[ 0 ], setExtRaw = extSt[ 1 ];
 		var dirtyState = useState( false );
 		var dirty      = dirtyState[ 0 ], setDirty = dirtyState[ 1 ];
 		var savingSt   = useState( false );
@@ -943,54 +1287,95 @@
 		var setDirtyRaw = setDirty;
 		setDirty = function ( v ) { if ( v ) revision.current++; setDirtyRaw( v ); };
 
-		function set( key ) {
-			return function ( value ) {
-				setOpts( function ( prev ) { var n = Object.assign( {}, prev ); n[ key ] = value; return n; } );
-				setDirty( true );
-			};
+		function changeMain( fn ) {
+			setMainBar( fn );
+			setDirty( true );
 		}
-		function setFlag( key ) { var s = set( key ); return function ( on ) { s( on ? 1 : 0 ); }; }
-		function setNumber( key ) {
-			var s = set( key );
-			return function ( v ) { var n = parseInt( v, 10 ); s( isNaN( n ) ? data.defaults[ key ] : n ); };
-		}
-		function setLangRows( key ) {
-			return function ( next ) {
-				setRows( function ( prev ) { var n = Object.assign( {}, prev ); n[ key ] = next; return n; } );
-				setDirty( true );
-			};
+		// Extension state: setExt( key, value | updater( prev ) ); silent = do not mark as changed.
+		function setExt( key, value, silent ) {
+			setExtRaw( function ( prev ) {
+				var n = Object.assign( {}, prev );
+				n[ key ] = typeof value === 'function' ? value( prev[ key ] ) : value;
+				return n;
+			} );
+			if ( ! silent ) setDirty( true );
 		}
 
 		function notify( content, status ) {
-			var id = Date.now();
+			var id = Date.now() + Math.random();
 			setNotices( function ( list ) { return list.concat( [ { id: id, content: content, status: status } ] ); } );
 			setTimeout( function () {
 				setNotices( function ( list ) { return list.filter( function ( n ) { return n.id !== id; } ); } );
 			}, 4000 );
 		}
 
+		var api = { state: ext, setState: setExt, notify: notify, setTab: setTab, data: data };
+		var leaving = useRef( false ); // a reload after an import should not ask "leave the page?"
+
+		/* ── Export / import (Tools tab) ── */
+		function exportSettings() {
+			var settings = hooks.applyFilters( 'marquezy.exportData', {
+				marquezy_options: barToServer( mainBar ),
+				marquezy_shortcodes: shortcodes.map( toServer )
+			}, ext );
+			var file = new Blob( [ JSON.stringify( { plugin: 'marquezy', version: data.version, exported: new Date().toISOString(), settings: settings }, null, 2 ) ], { type: 'application/json' } );
+			var a = document.createElement( 'a' );
+			a.href = URL.createObjectURL( file );
+			a.download = 'marquezy-settings-' + new Date().toISOString().slice( 0, 10 ) + '.json';
+			document.body.appendChild( a );
+			a.click();
+			setTimeout( function () { URL.revokeObjectURL( a.href ); a.remove(); }, 0 );
+		}
+		function importSettings( fileList ) {
+			var file = fileList && fileList[ 0 ];
+			if ( ! file ) return;
+			file.text().then( function ( text ) {
+				var json = JSON.parse( text );
+				if ( ! json || json.plugin !== 'marquezy' || ! json.settings ) throw new Error( __( 'This is not a Marquezy settings file.', 'marquezy' ) );
+				var allowed = hooks.applyFilters( 'marquezy.importKeys', [ 'marquezy_options', 'marquezy_shortcodes' ] );
+				var body = {};
+				allowed.forEach( function ( key ) { if ( json.settings[ key ] !== undefined ) body[ key ] = json.settings[ key ]; } );
+				// Settings of an add-on that is not active here are left out (the server rejects unknown keys).
+				if ( body.marquezy_options && typeof body.marquezy_options === 'object' ) {
+					var known = {};
+					Object.keys( data.options ).forEach( function ( key ) {
+						if ( body.marquezy_options[ key ] !== undefined ) known[ key ] = body.marquezy_options[ key ];
+					} );
+					body.marquezy_options = known;
+				}
+				// eslint-disable-next-line no-alert
+				if ( ! window.confirm( __( 'Replace the current settings with the ones from this file?', 'marquezy' ) ) ) return null;
+				setSaving( true );
+				return wp.apiFetch( { path: '/wp/v2/settings', method: 'POST', data: body } ).then( function () {
+					leaving.current = true;
+					window.location.reload();
+				} );
+			} ).catch( function ( err ) {
+				setSaving( false );
+				notify( ( err && err.message ) || __( 'Could not import the file.', 'marquezy' ), 'error' );
+			} );
+		}
+
 		function save() {
-			var phrases = Object.assign( {}, storedPhrases() ); // keep languages that are no longer active
-			Object.keys( rows ).forEach( function ( key ) {
-				phrases[ key ] = rows[ key ].map( function ( r ) { return r.html; } ).filter( hasText );
-			} );
-			var payload = Object.assign( {}, opts, {
-				phrases: phrases,
-				rule_pages: pageItems.map( function ( i ) { return i.id; } ),
-				rule_terms: termItems.map( function ( i ) { return i.id; } )
-			} );
+			var payload = barToServer( mainBar );
 
 			setSaving( true );
 			var startRevision = revision.current;
-			wp.apiFetch( { path: '/wp/v2/settings', method: 'POST', data: { marquezy_options: payload, marquezy_shortcodes: shortcodes.map( toServer ) } } )
+			var body = hooks.applyFilters( 'marquezy.saveData', { marquezy_options: payload, marquezy_shortcodes: shortcodes.map( toServer ) }, ext );
+			wp.apiFetch( { path: '/wp/v2/settings', method: 'POST', data: body } )
 				.then( function ( res ) {
+					var changedMeanwhile = revision.current !== startRevision;
 					var saved = res && res.marquezy_options ? res.marquezy_options : null;
 					if ( saved ) {
 						data.options = saved;
-						var o = Object.assign( {}, saved ); delete o.phrases;
-						setOpts( o );
+						if ( ! changedMeanwhile ) {
+							setMainBar( function ( prev ) {
+								var next = barToEditable( saved, null );
+								// Keep the editor rows (and their focus); take the sanitized settings.
+								return Object.assign( {}, prev, { opts: next.opts, storedPhrases: next.storedPhrases } );
+							} );
+						}
 					}
-					var changedMeanwhile = revision.current !== startRevision;
 					var savedSc = res && Array.isArray( res.marquezy_shortcodes ) ? res.marquezy_shortcodes : null;
 					if ( savedSc ) {
 						var ids = savedSc.map( function ( s ) { return s.id; } );
@@ -1000,6 +1385,7 @@
 						}
 						setSavedIds( ids );
 					}
+					hooks.doAction( 'marquezy.saved', res, Object.assign( {}, api, { changedMeanwhile: changedMeanwhile } ) );
 					if ( ! changedMeanwhile ) setDirtyRaw( false );
 					notify( __( 'Settings saved.', 'marquezy' ), 'success' );
 				} )
@@ -1009,7 +1395,7 @@
 
 		useEffect( function () {
 			if ( ! dirty ) return;
-			function warn( e ) { e.preventDefault(); e.returnValue = ''; }
+			function warn( e ) { if ( leaving.current ) return; e.preventDefault(); e.returnValue = ''; }
 			window.addEventListener( 'beforeunload', warn );
 			return function () { window.removeEventListener( 'beforeunload', warn ); };
 		}, [ dirty ] );
@@ -1022,185 +1408,19 @@
 			return function () { document.removeEventListener( 'keydown', onKey ); };
 		} );
 
-		/* ── Content ── */
-		function listFor( lang ) {
-			return el( PhraseList, { key: lang.key, rows: rows[ lang.key ], onChange: setLangRows( lang.key ) } );
-		}
-		var content = data.languages.length > 1
-			? el( C.TabPanel, {
-					className: 'marquezy-lang-tabs',
-					tabs: data.languages.map( function ( lang ) {
-						var count = rows[ lang.key ].filter( function ( r ) { return hasText( r.html ); } ).length;
-						return { name: lang.key, title: lang.name + ' (' + count + ')', className: 'marquezy-lang-tab' };
-					} )
-				}, function ( tab ) {
-					return listFor( data.languages.filter( function ( l ) { return l.key === tab.name; } )[ 0 ] );
-				} )
-			: listFor( data.languages[ 0 ] );
-
-		/* ── Where to show ── */
-		var mode       = opts.display_mode;
-		var hasRules   = pageItems.length || termItems.length || opts.rule_post_types.length || opts.rule_special.length;
-		var conditions = ( mode === 'include' || mode === 'exclude' ) && el( 'div', { className: 'marquezy-rules' },
-			el( 'h3', { className: 'marquezy-rules__title' }, mode === 'include' ? __( 'Show only on', 'marquezy' ) : __( 'Hide on', 'marquezy' ) ),
-			mode === 'include' && ! hasRules && el( C.Notice, { status: 'warning', isDismissible: false },
-				__( 'Nothing selected yet — the bar will not appear anywhere.', 'marquezy' ) ),
-			el( CheckboxGroup, {
-				id: 'marquezy-special', label: __( 'Special pages', 'marquezy' ),
-				options: SPECIAL_OPTIONS, value: opts.rule_special, onChange: set( 'rule_special' )
-			} ),
-			el( CheckboxGroup, {
-				id: 'marquezy-post-types', label: __( 'Post types', 'marquezy' ), help: __( 'Single views and archives of the selected types.', 'marquezy' ),
-				options: data.postTypes.map( function ( pt ) { return { value: pt.slug, label: pt.label }; } ),
-				value: opts.rule_post_types, onChange: set( 'rule_post_types' )
-			} ),
-			el( Grid, null,
-				el( EntityPicker, {
-					kind: 'post',
-					label: __( 'Specific pages & posts', 'marquezy' ),
-					placeholder: __( 'Search pages and posts…', 'marquezy' ),
-					emptyText: __( 'No pages selected.', 'marquezy' ),
-					items: pageItems,
-					onChange: function ( items ) { setPageItems( items ); setDirty( true ); }
-				} ),
-				el( EntityPicker, {
-					kind: 'term',
-					label: __( 'Categories, tags & terms', 'marquezy' ),
-					placeholder: __( 'Search terms…', 'marquezy' ),
-					emptyText: __( 'No terms selected.', 'marquezy' ),
-					items: termItems,
-					onChange: function ( items ) { setTermItems( items ); setDirty( true ); }
-				} ) ) );
-
-		var sep = opts.separator !== 'none';
-		var previewLang = data.languages[ 0 ].key;
-
-		var globalMain = [
-			el( 'div', { key: 'preview', className: 'marquezy-sticky-preview' },
-				el( LivePreview, {
-					flush: true,
-					html: globalBarHtml( opts, ( rows[ previewLang ] || [] ).map( function ( r ) { return r.html; } ) ),
-					emptyText: __( 'Add a phrase to see the preview.', 'marquezy' )
-				} ) ),
-			el( Section, {
-				key: 'phrases',
-				title: __( 'Phrases', 'marquezy' ),
-				subtitle: __( 'Each phrase scrolls as a separate item. Enter adds the next phrase; select text for bold, italic or a link (Ctrl+K searches your pages).', 'marquezy' )
-			}, content ),
-			el( Section, { key: 'where', title: __( 'Where to show', 'marquezy' ) },
-				el( C.RadioControl, {
-					label: __( 'Placement', 'marquezy' ),
-					hideLabelFromVision: true,
-					help: MODE_HELP[ mode ],
-					selected: mode,
-					options: [
-						{ label: __( 'Entire site', 'marquezy' ), value: 'all' },
-						{ label: __( 'Only on selected pages', 'marquezy' ), value: 'include' },
-						{ label: __( 'Everywhere except selected pages', 'marquezy' ), value: 'exclude' },
-						{ label: __( 'Only where the Marquee block is placed', 'marquezy' ), value: 'manual' }
-					],
-					onChange: set( 'display_mode' )
-				} ),
-				conditions )
-		];
-
-		var globalSide = [
-			el( C.PanelBody, { key: 'look', title: __( 'Appearance', 'marquezy' ), initialOpen: true },
-				el( ColorList, {
-					label: __( 'Colors', 'marquezy' ),
-					items: [
-						{ key: 'bg', label: __( 'Background', 'marquezy' ), value: opts.bg_color, resetTo: data.defaults.bg_color, onChange: set( 'bg_color' ) },
-						{ key: 'text', label: __( 'Text', 'marquezy' ), value: opts.text_color, resetTo: data.defaults.text_color, onChange: set( 'text_color' ) },
-						{ key: 'link', label: __( 'Links', 'marquezy' ), value: opts.link_color, resetTo: data.defaults.link_color, onChange: set( 'link_color' ) }
-					]
-				} ),
-				el( 'div', { className: 'marquezy-mini-grid' },
-					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Font, desktop', 'marquezy' ) + ' · ' + opts.font_size + 'px', value: opts.font_size, min: 8, max: 72, withInputField: false, onChange: setNumber( 'font_size' ) } ) ),
-					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Font, mobile', 'marquezy' ) + ' · ' + opts.font_size_mobile + 'px', value: opts.font_size_mobile, min: 8, max: 72, withInputField: false, onChange: setNumber( 'font_size_mobile' ) } ) ) ),
-				el( 'div', { className: 'marquezy-mini-grid' },
-					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Height', 'marquezy' ) + ' · ' + opts.height + 'px', value: opts.height, min: 20, max: 200, withInputField: false, onChange: setNumber( 'height' ) } ) ),
-					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Padding', 'marquezy' ) + ' · ' + opts.padding_v + 'px', value: opts.padding_v, min: 0, max: 60, withInputField: false, onChange: setNumber( 'padding_v' ) } ) ) ) ),
-
-			el( C.PanelBody, { key: 'anim', title: __( 'Animation & separator', 'marquezy' ), initialOpen: false },
-				el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Speed (px/s)', 'marquezy' ), value: opts.speed, min: 10, max: 300, step: 5, allowReset: true, resetFallbackValue: data.defaults.speed, onChange: setNumber( 'speed' ) } ) ),
-				el( SeparatorPicker, { value: opts.separator, onChange: set( 'separator' ) } ),
-				el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Space around separator (px)', 'marquezy' ), value: opts.gap, min: 0, max: 200, allowReset: true, resetFallbackValue: data.defaults.gap, onChange: setNumber( 'gap' ) } ) ),
-				sep && el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Separator size (px)', 'marquezy' ), value: opts.separator_size, min: 8, max: 48, allowReset: true, resetFallbackValue: data.defaults.separator_size, onChange: setNumber( 'separator_size' ) } ) ),
-				sep && el( ColorList, { items: [ { key: 'sep', label: __( 'Separator color', 'marquezy' ), value: opts.separator_color, fallback: opts.text_color, emptyLabel: __( 'Text color', 'marquezy' ), onChange: set( 'separator_color' ) } ] } ) ),
-
-			el( C.PanelBody, { key: 'behavior', title: __( 'Behavior', 'marquezy' ), initialOpen: false },
-				el( C.SelectControl, Object.assign( {}, CTRL, {
-					label: __( 'Sticky mode', 'marquezy' ),
-					help: STICKY_HELP[ opts.sticky_mode ],
-					value: opts.sticky_mode,
-					options: [
-						{ label: __( 'Scroll with content', 'marquezy' ), value: 'scroll' },
-						{ label: __( 'Always visible', 'marquezy' ), value: 'always' },
-						{ label: __( 'Smart', 'marquezy' ), value: 'smart' }
-					],
-					onChange: set( 'sticky_mode' )
-				} ) ),
-				el( C.ToggleControl, { __nextHasNoMarginBottom: true, label: __( 'Close button', 'marquezy' ), checked: !! opts.close_button, onChange: setFlag( 'close_button' ) } ),
-				!! opts.close_button && el( C.SelectControl, Object.assign( {}, CTRL, {
-					label: __( 'Remember closing for', 'marquezy' ),
-					value: opts.close_persist,
-					options: [
-						{ label: __( 'Browser session', 'marquezy' ), value: 'session' },
-						{ label: __( '1 day', 'marquezy' ), value: 'day' },
-						{ label: __( '1 week', 'marquezy' ), value: 'week' }
-					],
-					onChange: set( 'close_persist' )
-				} ) ),
-				el( C.ToggleControl, {
-					__nextHasNoMarginBottom: true,
-					label: __( 'Pause button', 'marquezy' ),
-					help: __( 'Lets visitors stop the animation (WCAG 2.2.2).', 'marquezy' ),
-					checked: !! opts.pause_button,
-					onChange: setFlag( 'pause_button' )
-				} ),
-				el( C.ToggleControl, { __nextHasNoMarginBottom: true, label: __( 'Hide on mobile', 'marquezy' ), checked: !! opts.hide_mobile, onChange: setFlag( 'hide_mobile' ) } ),
-				el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Mobile breakpoint (px)', 'marquezy' ), help: __( 'Also switches to the mobile font size.', 'marquezy' ), value: opts.mobile_breakpoint, min: 320, max: 1920, allowReset: true, resetFallbackValue: data.defaults.mobile_breakpoint, onChange: setNumber( 'mobile_breakpoint' ) } ) ) ),
-
-			el( C.PanelBody, { key: 'advanced', title: __( 'Advanced', 'marquezy' ), initialOpen: false },
-				el( C.TextControl, Object.assign( {}, CTRL, {
-					label: __( 'Header selector', 'marquezy' ),
-					help: __( 'The bar is placed right after this element. Empty = auto-detect.', 'marquezy' ),
-					placeholder: __( 'auto-detect', 'marquezy' ),
-					value: opts.header_selector,
-					spellCheck: false,
-					onChange: set( 'header_selector' )
-				} ) ),
-				el( C.TextControl, Object.assign( {}, CTRL, { type: 'number', label: __( 'z-index', 'marquezy' ), value: String( opts.z_index ), min: 1, onChange: setNumber( 'z_index' ) } ) ) )
-		];
-
-		return el( C.SlotFillProvider, null,
-			el( 'div', { className: 'marquezy-admin' },
-
-				el( 'div', { className: 'marquezy-topbar' },
-					el( 'div', { className: 'marquezy-topbar__title' },
-						el( 'h1', null, __( 'Marquezy', 'marquezy' ) ),
-						el( 'span', { className: 'marquezy-version' }, 'v' + data.version ) ),
-					el( 'div', { className: 'marquezy-topbar__actions' },
-						el( C.ToggleControl, {
-							__nextHasNoMarginBottom: true,
-							label: opts.enabled ? __( 'Global bar on', 'marquezy' ) : __( 'Global bar off', 'marquezy' ),
-							checked: !! opts.enabled,
-							onChange: setFlag( 'enabled' )
-						} ),
-						el( C.Button, { variant: 'primary', isBusy: saving, disabled: saving || ! dirty, onClick: save, __next40pxDefaultSize: true },
-							saving ? __( 'Saving…', 'marquezy' ) : ( dirty ? __( 'Save', 'marquezy' ) : __( 'Saved', 'marquezy' ) ) ) ) ),
-
-				el( 'div', { className: 'marquezy-tabs', role: 'tablist' },
-					[ [ 'global', __( 'Global bar', 'marquezy' ) ], [ 'shortcodes', __( 'Shortcodes', 'marquezy' ) + ( shortcodes.length ? ' (' + shortcodes.length + ')' : '' ) ] ].map( function ( t ) {
-						return el( 'button', {
-							key: t[ 0 ], type: 'button', role: 'tab', 'aria-selected': tab === t[ 0 ],
-							className: 'marquezy-tab' + ( tab === t[ 0 ] ? ' is-active' : '' ),
-							onClick: function () { setTab( t[ 0 ] ); }
-						}, t[ 1 ] );
-					} ) ),
-
-				tab === 'shortcodes' ? (
-					editingId !== null && shortcodes.some( function ( s ) { return s.id === editingId; } )
+		var tabs = hooks.applyFilters( 'marquezy.tabs', [
+			{
+				name: 'global',
+				title: __( 'Global bar', 'marquezy' ),
+				render: function () {
+					return el( BarEditor, { bar: mainBar, barId: 'main', onChange: changeMain } );
+				}
+			},
+			{
+				name: 'shortcodes',
+				title: __( 'Shortcodes', 'marquezy' ) + ( shortcodes.length ? ' (' + shortcodes.length + ')' : '' ),
+				render: function () {
+					return editingId !== null && shortcodes.some( function ( s ) { return s.id === editingId; } )
 						? el( ShortcodeEditor, {
 							key: editingId,
 							sc: shortcodes.filter( function ( s ) { return s.id === editingId; } )[ 0 ],
@@ -1215,8 +1435,69 @@
 								onCreate: createSc,
 								onDuplicate: duplicateSc,
 								onDelete: deleteSc
-							} ) )
-				) : el( EditorLayout, { main: globalMain, side: globalSide } ),
+							} ) );
+				}
+			}
+			,
+			{
+				name: 'tools',
+				title: __( 'Tools', 'marquezy' ),
+				render: function () {
+					return el( 'div', { className: 'marquezy-sections' },
+						el( Section, {
+								title: __( 'Export & import', 'marquezy' ),
+								subtitle: __( 'Move all Marquezy settings to another site, or keep a backup. Selected pages and terms refer to items of the site they come from.', 'marquezy' )
+							},
+							el( 'div', { className: 'marquezy-tools' },
+								el( C.Button, { variant: 'secondary', icon: 'download', onClick: exportSettings, disabled: dirty, __next40pxDefaultSize: true }, __( 'Export settings', 'marquezy' ) ),
+								el( C.FormFileUpload, {
+									accept: 'application/json,.json',
+									onChange: function ( e ) { importSettings( e.target.files ); e.target.value = ''; },
+									render: function ( r ) {
+										return el( C.Button, { variant: 'secondary', icon: 'upload', onClick: r.openFileDialog, disabled: saving, __next40pxDefaultSize: true }, __( 'Import settings…', 'marquezy' ) );
+									}
+								} ) ),
+							dirty && el( 'p', { className: 'marquezy-control-help' }, __( 'Save your changes first — the export contains the saved settings.', 'marquezy' ) ) ) );
+				}
+			}
+		], api );
+		if ( data.pro && ! data.pro.active ) {
+			tabs = tabs.concat( [ { name: 'pro', title: el( ProBadge ), render: function () { return el( ProTab ); } } ] );
+		}
+
+		var current = tabs.filter( function ( t ) { return t.name === tab; } )[ 0 ] || tabs[ 0 ];
+		var opts    = mainBar.opts;
+
+		return el( C.SlotFillProvider, null,
+			el( 'div', { className: 'marquezy-admin' },
+
+				el( 'div', { className: 'marquezy-topbar' },
+					el( 'div', { className: 'marquezy-topbar__title' },
+						el( 'h1', null, __( 'Marquezy', 'marquezy' ) ),
+						el( 'span', { className: 'marquezy-version' }, 'v' + data.version ) ),
+					el( 'div', { className: 'marquezy-topbar__actions' },
+						data.pro && ! data.pro.active && el( C.Button, { variant: 'tertiary', href: data.pro.url, target: '_blank', rel: 'noopener', __next40pxDefaultSize: true }, __( 'Upgrade to Pro', 'marquezy' ) ),
+						el( C.ToggleControl, {
+							__nextHasNoMarginBottom: true,
+							label: opts.enabled ? __( 'Global bar on', 'marquezy' ) : __( 'Global bar off', 'marquezy' ),
+							checked: !! opts.enabled,
+							onChange: function ( on ) {
+								changeMain( function ( prev ) { return Object.assign( {}, prev, { opts: Object.assign( {}, prev.opts, { enabled: on ? 1 : 0 } ) } ); } );
+							}
+						} ),
+						el( C.Button, { variant: 'primary', isBusy: saving, disabled: saving || ! dirty, onClick: save, __next40pxDefaultSize: true },
+							saving ? __( 'Saving…', 'marquezy' ) : ( dirty ? __( 'Save', 'marquezy' ) : __( 'Saved', 'marquezy' ) ) ) ) ),
+
+				el( 'div', { className: 'marquezy-tabs', role: 'tablist' },
+					tabs.map( function ( t ) {
+						return el( 'button', {
+							key: t.name, type: 'button', role: 'tab', 'aria-selected': current.name === t.name,
+							className: 'marquezy-tab' + ( current.name === t.name ? ' is-active' : '' ),
+							onClick: function () { setTab( t.name ); }
+						}, t.title );
+					} ) ),
+
+				current.render(),
 
 				el( C.SnackbarList, {
 					className: 'marquezy-snackbars',
@@ -1227,6 +1508,55 @@
 				} ) ),
 			el( C.Popover.Slot ) );
 	}
+
+	/* A premium feature in its place: a closed panel with a "Pro" badge, a line about it and the way to get it. */
+	function ProBadge() {
+		return el( 'span', { className: 'marquezy-pro-badge' }, __( 'Pro', 'marquezy' ) );
+	}
+	function ProPanel( props ) {
+		return el( C.PanelBody, { title: props.title, icon: el( ProBadge ), initialOpen: false, className: 'marquezy-pro-panel' },
+			el( 'p', { className: 'marquezy-help' }, props.text ),
+			el( C.Button, { variant: 'secondary', href: data.pro.url, target: '_blank', rel: 'noopener', __next40pxDefaultSize: true }, __( 'Get Pro', 'marquezy' ) ) );
+	}
+
+	/* What the premium version adds (shown only while it is not running). */
+	function ProTab() {
+		var items = [
+			[ __( 'More bars', 'marquezy' ), __( 'Several announcement bars, each with its own phrases, look, position and schedule. Priorities decide which one shows.', 'marquezy' ) ],
+			[ __( 'Audience', 'marquezy' ), __( 'Show a bar or a block to logged-in or logged-out visitors, to certain roles, to a campaign link (URL parameter) or by the WooCommerce cart.', 'marquezy' ) ],
+			[ __( 'Smarter schedule', 'marquezy' ), __( 'Only at certain hours, and a message after the end instead of an empty spot.', 'marquezy' ) ],
+			[ __( 'Dynamic phrases', 'marquezy' ), __( 'Latest posts or products as phrases, and the amount left until free shipping.', 'marquezy' ) ],
+			[ __( 'Frequency', 'marquezy' ), __( 'Limit how many times each visitor sees a bar.', 'marquezy' ) ],
+			[ __( 'Marquee block', 'marquezy' ), __( 'Schedule with a message after the end, audience rules and motion driven by scrolling.', 'marquezy' ) ]
+		];
+		return el( 'div', { className: 'marquezy-sections' },
+			el( Section, {
+				title: __( 'Marquezy Pro', 'marquezy' ),
+				subtitle: __( 'Everything you use now stays free. Pro adds:', 'marquezy' ),
+				aside: el( C.Button, { variant: 'primary', href: data.pro.url, target: '_blank', rel: 'noopener', __next40pxDefaultSize: true }, __( 'Get Pro', 'marquezy' ) )
+			},
+				el( 'dl', { className: 'marquezy-pro-list' },
+					items.map( function ( it, i ) {
+						return el( 'div', { key: i }, el( 'dt', null, it[ 0 ] ), el( 'dd', null, it[ 1 ] ) );
+					} ) ) ) );
+	}
+
+	/* Building blocks for extensions (loaded after this script, before the app mounts on domReady). */
+	window.marquezyAdmin = {
+		data: data,
+		CTRL: CTRL,
+		components: {
+			BarEditor: BarEditor, Section: Section, Grid: Grid, ColorList: ColorList, Segmented: Segmented,
+			EntityPicker: EntityPicker, CheckboxGroup: CheckboxGroup, EditorLayout: EditorLayout,
+			LivePreview: LivePreview, PhraseList: PhraseList, SeparatorPicker: SeparatorPicker, CopyCode: CopyCode,
+			DateField: DateField
+		},
+		helpers: {
+			barToEditable: barToEditable, barToServer: barToServer, globalBarHtml: globalBarHtml,
+			hasText: hasText, newRow: newRow, cleanColor: cleanColor, flatten: flatten, escAttr: escAttr,
+			formatDate: formatDate, siteTimeToMs: siteTimeToMs, formatLeft: formatLeft
+		}
+	};
 
 	wp.domReady( function () {
 		var root = document.getElementById( 'marquezy-admin-root' );

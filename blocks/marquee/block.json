@@ -49,6 +49,18 @@
 		"pauseOnHover": {
 			"type": "boolean",
 			"default": true
+		},
+		"speedMobile": {
+			"type": "number",
+			"default": 0
+		},
+		"fadeEdges": {
+			"type": "boolean",
+			"default": false
+		},
+		"fadeWidth": {
+			"type": "number",
+			"default": 10
 		}
 	},
 	"providesContext": {

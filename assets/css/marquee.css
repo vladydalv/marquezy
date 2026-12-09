@@ -46,8 +46,23 @@
 @keyframes marquezy-scroll {
 	to { transform: translate3d(-50%, 0, 0); }
 }
+/* Reduced motion: no animation — the line can be scrolled by hand instead, so nothing is cut off. */
 @media (prefers-reduced-motion: reduce) {
 	.marquezy-loop > .marquezy-track { animation: none !important; }
+	.marquezy-loop {
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+	.marquezy-loop::-webkit-scrollbar { display: none; }
+}
+
+/* Right-to-left sites: the line is laid out and moved left-to-right (the loop relies on it); the text keeps its direction. */
+.marquezy-loop {
+	direction: ltr;
+}
+.rtl .marquezy-frame,
+[dir="rtl"] .marquezy-frame {
+	direction: rtl;
 }
 
 /* Frames & separators — frame keeps normal inline flow inside (spaces around <b>/<a> survive) */
@@ -71,6 +86,46 @@
 }
 .marquezy-sep svg {
 	display: block;
+}
+/* Images in phrases (inline images in the block rows: logos, icons) — one height, kept in line. */
+.marquezy-frame img {
+	display: inline-block;
+	width: auto !important;
+	height: auto;
+	max-height: var(--marquezy-img-h, 2em);
+	vertical-align: middle;
+}
+
+/* Logos (image and gallery blocks in a block row): one height for all, optionally gray until hovered. */
+.marquezy-logo,
+.marquezy-logo a {
+	display: inline-flex;
+	align-items: center;
+}
+.marquezy-frame .marquezy-logo img {
+	display: block;
+	height: var(--marquezy-logo-h, 48px);
+	max-height: none;
+}
+.marquezy-row--grayscale .marquezy-logo img {
+	filter: grayscale(1);
+	opacity: 0.7;
+	transition: filter 0.3s ease, opacity 0.3s ease;
+}
+.marquezy-row--grayscale .marquezy-logo:hover img,
+.marquezy-row--grayscale .marquezy-logo:focus-within img {
+	filter: none;
+	opacity: 1;
+}
+
+/* Schedule: hidden until the start; countdown digits keep their width, so the line does not wobble. */
+.marquezy-bar--scheduled,
+.marquezy-row--scheduled {
+	display: none !important;
+}
+.marquezy-countdown {
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
 }
 
 /* ═══ Global bar ═══ */
@@ -198,10 +253,7 @@
 	.marquezy-pause { display: none; }
 }
 
-/* Closed by the visitor (flag set in <head>) */
-.marquezy-closed .marquezy-bar {
-	display: none !important;
-}
+/* Closed by the visitor: the flag class is set in <head>, the matching rule is printed per bar. */
 
 /* ═══ Block: 1–3 rows, straight / tilt / cross ═══ */
 .marquezy-block {
@@ -211,6 +263,11 @@
 }
 .marquezy-stage {
 	position: relative;
+}
+/* Fade out at the left and right edges (into whatever is behind the block). */
+.marquezy-block--fade {
+	-webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--marquezy-fade, 10%), #000 calc(100% - var(--marquezy-fade, 10%)), transparent);
+	mask-image: linear-gradient(90deg, transparent, #000 var(--marquezy-fade, 10%), #000 calc(100% - var(--marquezy-fade, 10%)), transparent);
 }
 .marquezy-rows {
 	display: flex;
