@@ -38,7 +38,8 @@
 			title: __( 'Phrase', 'marquezy' ),
 			category: 'text',
 			icon: 'megaphone',
-			attributes: { content: { type: 'string', default: '' } },
+			// Sourced from the saved markup, so copying a whole phrase puts its text on the clipboard.
+			attributes: { content: { type: 'string', source: 'html', selector: 'div', default: '' } },
 			supports: { html: false, reusable: false, className: false, customClassName: false, lock: false },
 			edit: function ( props ) {
 				var blockProps = BE.useBlockProps( { className: 'marquezy-phrase' } );
@@ -53,7 +54,7 @@
 					'aria-label': __( 'Phrase text', 'marquezy' )
 				} ) );
 			},
-			save: function () { return null; }
+			save: function ( props ) { return el( BE.RichText.Content, { tagName: 'div', value: props.attributes.content } ); }
 		} );
 	}
 
@@ -547,13 +548,18 @@
 	/* ═══════════════════════════════════════
 	 * App
 	 * ═══════════════════════════════════════ */
+	var POSITION_HELP = {
+		header: __( 'Right below the site header.', 'marquezy' ),
+		top: __( 'Above the header, at the very top of the page.', 'marquezy' ),
+		bottom: __( 'Fixed to the bottom of the screen.', 'marquezy' )
+	};
 	var STICKY_HELP = {
-		scroll: __( 'Sits below the header and scrolls away with the content.', 'marquezy' ),
+		scroll: __( 'Scrolls away with the content.', 'marquezy' ),
 		always: __( 'Stays on screen (sticky). Sits below a sticky header if there is one.', 'marquezy' ),
 		smart: __( 'Sticks when scrolled past; follows a header that hides on scroll.', 'marquezy' )
 	};
 	var MODE_HELP = {
-		all: __( 'The bar appears below the header on every page.', 'marquezy' ),
+		all: __( 'The bar appears on every page.', 'marquezy' ),
 		include: __( 'The bar appears only where at least one of the conditions below matches.', 'marquezy' ),
 		exclude: __( 'The bar appears everywhere except where one of the conditions below matches.', 'marquezy' ),
 		manual: __( 'Nothing is added automatically. Place it yourself: the “Marquee” block (source: Global bar) or the shortcode [marquezy] in a page builder.', 'marquezy' )
@@ -633,8 +639,14 @@
 		var vars   = '--marquezy-row-gap:' + sc.rowGap + 'px;';
 		if ( layout === 'cross' && sc.crossPoint ) vars += '--marquezy-cross:' + sc.crossPoint + 'cqw;--marquezy-cross-abs:' + Math.abs( sc.crossPoint ) + 'cqw;';
 		vars += '--marquezy-angle:' + angle + 'deg;--marquezy-angle-abs:' + Math.abs( angle ) + 'deg;';
-		return '<div class="marquezy-block marquezy-block--' + layout + ' marquezy-block--shortcode" style="' + escAttr( vars ) + '" data-marquezy-speed="' + sc.speed + '" role="marquee" aria-label="' + escAttr( __( 'Announcements', 'marquezy' ) ) + '">'
+		var html = '<div class="marquezy-block marquezy-block--' + layout + ' marquezy-block--shortcode" style="' + escAttr( vars ) + '" data-marquezy-speed="' + sc.speed + '" role="marquee" aria-label="' + escAttr( __( 'Announcements', 'marquezy' ) ) + '">'
 			+ '<div class="marquezy-stage"><div class="marquezy-rows">' + rendered.join( '' ) + '</div></div></div>';
+		if ( ! sc.closeButton ) return html;
+		// Mirrors PHP marquezy_shortcode_closable(); the button only shows here.
+		var first = sc.rows[ 0 ] || {};
+		var cs    = ( cleanColor( first.bg ) ? '--marquezy-close-bg:' + cleanColor( first.bg ) + ';' : '' ) + ( cleanColor( first.text ) ? '--marquezy-close-color:' + cleanColor( first.text ) + ';' : '' );
+		return '<div class="marquezy-closable marquezy-closable--' + layout + '" style="' + escAttr( cs ) + '">' + html
+			+ '<span class="marquezy-control marquezy-close marquezy-block-close" aria-hidden="true">' + ICON_CLOSE + '</span></div>';
 	}
 
 	/* Global bar preview — mirrors PHP marquezy_get_marquee_html() (without sticky/placement). */
@@ -684,10 +696,16 @@
 		if ( ! out.rows.length ) out.rows = [ newScRow( 0 ) ]; // never an editor without rows
 		return out;
 	}
+	function pick( obj, keys ) {
+		if ( ! keys ) return obj;
+		var out = {};
+		keys.forEach( function ( k ) { if ( k in obj ) out[ k ] = obj[ k ]; } );
+		return out;
+	}
 	function toServer( sc ) {
-		var out = Object.assign( {}, sc );
+		var out = pick( Object.assign( {}, sc ), data.shortcodeKeys );
 		out.rows = sc.rows.map( function ( r ) {
-			var row = Object.assign( {}, r );
+			var row = pick( Object.assign( {}, r ), data.shortcodeRowKeys );
 			row.phrases = r.phrases.map( function ( p ) { return p.html; } ).filter( hasText );
 			return row;
 		} );
@@ -797,6 +815,14 @@
 				aside: el( 'span', { className: 'marquezy-row-dir-badge' }, row.direction === 'right' ? '→' : '←' )
 			}, el( PhraseList, { rows: row.phrases, onChange: function ( list ) { setRow( i, { phrases: list } ); } } ) );
 		} ) );
+		var ctx = { sc: sc, onChange: props.onChange, setRow: setRow };
+		/**
+		 * Main column of the shortcode editor (extensions add sections).
+		 *
+		 * @param {Element[]} main
+		 * @param {Object}    ctx { sc, onChange( patch ), setRow( index, patch ) }
+		 */
+		main = hooks.applyFilters( 'marquezy.shortcodeSections', main, ctx );
 
 		var side = [
 			el( C.PanelBody, { key: 'layout', title: __( 'Layout', 'marquezy' ), initialOpen: true },
@@ -823,7 +849,33 @@
 
 			el( C.PanelBody, { key: 'anim', title: __( 'Animation', 'marquezy' ), initialOpen: false },
 				el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Speed (px/s)', 'marquezy' ), value: sc.speed, min: 10, max: 300, step: 5, allowReset: true, resetFallbackValue: 60, onChange: num( 'speed', 60 ) } ) ),
-				el( C.ToggleControl, { __nextHasNoMarginBottom: true, label: __( 'Pause on hover', 'marquezy' ), checked: !! sc.pauseOnHover, onChange: set( 'pauseOnHover' ) } ) )
+				el( C.ToggleControl, { __nextHasNoMarginBottom: true, label: __( 'Pause on hover', 'marquezy' ), checked: !! sc.pauseOnHover, onChange: set( 'pauseOnHover' ) } ) ),
+
+			el( C.PanelBody, { key: 'behavior', title: __( 'Behavior', 'marquezy' ), initialOpen: !! sc.closeButton },
+				el( C.ToggleControl, { __nextHasNoMarginBottom: true, label: __( 'Close button', 'marquezy' ), help: __( 'Visitors can hide it. New phrases show it again.', 'marquezy' ), checked: !! sc.closeButton, onChange: set( 'closeButton' ) } ),
+				!! sc.closeButton && el( C.SelectControl, Object.assign( {}, CTRL, {
+					label: __( 'Remember closing for', 'marquezy' ),
+					value: sc.closePersist || 'session',
+					options: [
+						{ label: __( 'Browser session', 'marquezy' ), value: 'session' },
+						{ label: __( '1 day', 'marquezy' ), value: 'day' },
+						{ label: __( '1 week', 'marquezy' ), value: 'week' }
+					],
+					onChange: set( 'closePersist' )
+				} ) ) ),
+
+			el( C.PanelBody, { key: 'mobile', title: __( 'Mobile', 'marquezy' ), initialOpen: false },
+				el( C.SelectControl, Object.assign( {}, CTRL, {
+					label: __( 'Show on', 'marquezy' ),
+					help: sprintf(
+						/* translators: %d: width in px */
+						__( 'Mobile = screens up to %dpx (Global bar → Mobile).', 'marquezy' ), data.mobileBreakpoint || 768 ),
+					value: sc.device || 'all',
+					options: DEVICE_OPTIONS,
+					onChange: set( 'device' )
+				} ) ),
+				sc.device !== 'desktop' && el( MobileRange, { label: __( 'Speed (px/s)', 'marquezy' ), value: sc.speedMobile, same: 0, desktop: sc.speed, min: 10, max: 300, step: 5, onChange: set( 'speedMobile' ) } ),
+				sc.device !== 'desktop' && el( 'p', { className: 'marquezy-help' }, __( 'Font size, padding and separator for mobile: in each row’s style.', 'marquezy' ) ) )
 		].concat( sc.rows.map( function ( row, i ) {
 			return el( C.PanelBody, {
 					key: 'rowstyle' + i,
@@ -854,8 +906,19 @@
 					el( 'div', { className: 'marquezy-mini-grid' },
 						el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'X', 'marquezy' ) + ' · ' + row.shadowX + 'px', value: row.shadowX, min: -60, max: 60, withInputField: false, onChange: rowNum( i, 'shadowX', 0 ) } ) ),
 						el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Y', 'marquezy' ) + ' · ' + row.shadowY + 'px', value: row.shadowY, min: -60, max: 60, withInputField: false, onChange: rowNum( i, 'shadowY', 8 ) } ) ) ),
-					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Spread', 'marquezy' ), value: row.shadowSpread, min: -40, max: 40, onChange: rowNum( i, 'shadowSpread', 0 ) } ) ) ) );
+					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Spread', 'marquezy' ), value: row.shadowSpread, min: -40, max: 40, onChange: rowNum( i, 'shadowSpread', 0 ) } ) ) ),
+				sc.device !== 'desktop' && el( 'div', { className: 'marquezy-sub-group' },
+					el( 'div', { className: 'marquezy-control-label' }, __( 'On mobile', 'marquezy' ) ),
+					el( MobileRange, { label: __( 'Font size (px)', 'marquezy' ), value: row.fontSizeMobile, same: 0, desktop: row.fontSize, min: 8, max: 120, onChange: function ( v ) { setRow( i, { fontSizeMobile: v } ); } } ),
+					el( MobileRange, { label: __( 'Vertical padding (px)', 'marquezy' ), value: row.paddingMobile, same: -1, desktop: row.padding, min: 0, max: 80, onChange: function ( v ) { setRow( i, { paddingMobile: v } ); } } ),
+					row.separator !== 'none' && el( MobileRange, { label: __( 'Separator size (px)', 'marquezy' ), value: row.separatorSizeMobile, same: 0, desktop: row.separatorSize, min: 8, max: 64, onChange: function ( v ) { setRow( i, { separatorSizeMobile: v } ); } } ) ) );
 		} ) );
+		if ( data.pro && ! data.pro.active ) {
+			side = side.concat( [
+				el( ProPanel, { key: 'pro-mobile-phrases', title: __( 'Phrases on mobile', 'marquezy' ),
+					text: __( 'Shorter phrases for phones in each row.', 'marquezy' ) } )
+			] );
+		}
 
 		return el( 'div', { className: 'marquezy-sc-editor' },
 			el( 'div', { className: 'marquezy-sc-editor__head' },
@@ -1062,6 +1125,7 @@
 				} ) ) );
 
 		var sep = opts.separator !== 'none';
+		var device = opts.audience_device && opts.audience_device !== 'all' ? opts.audience_device : ( opts.hide_mobile ? 'desktop' : 'all' );
 		var previewLang = data.languages[ 0 ].key;
 		var scheduleStart = siteTimeToMs( opts.schedule_start );
 		var scheduleEnd   = siteTimeToMs( opts.schedule_end );
@@ -1106,9 +1170,7 @@
 						{ key: 'link', label: __( 'Links', 'marquezy' ), value: opts.link_color, resetTo: data.defaults.link_color, onChange: set( 'link_color' ) }
 					]
 				} ),
-				el( 'div', { className: 'marquezy-mini-grid' },
-					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Font, desktop', 'marquezy' ) + ' · ' + opts.font_size + 'px', value: opts.font_size, min: 8, max: 72, withInputField: false, onChange: setNumber( 'font_size' ) } ) ),
-					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Font, mobile', 'marquezy' ) + ' · ' + opts.font_size_mobile + 'px', value: opts.font_size_mobile, min: 8, max: 72, withInputField: false, onChange: setNumber( 'font_size_mobile' ) } ) ) ),
+				el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Font size (px)', 'marquezy' ), value: opts.font_size, min: 8, max: 72, allowReset: true, resetFallbackValue: data.defaults.font_size, onChange: setNumber( 'font_size' ) } ) ),
 				el( 'div', { className: 'marquezy-mini-grid' },
 					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Height', 'marquezy' ) + ' · ' + opts.height + 'px', value: opts.height, min: 20, max: 200, withInputField: false, onChange: setNumber( 'height' ) } ) ),
 					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Padding', 'marquezy' ) + ' · ' + opts.padding_v + 'px', value: opts.padding_v, min: 0, max: 60, withInputField: false, onChange: setNumber( 'padding_v' ) } ) ) ) ),
@@ -1120,8 +1182,19 @@
 				sep && el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Separator size (px)', 'marquezy' ), value: opts.separator_size, min: 8, max: 48, allowReset: true, resetFallbackValue: data.defaults.separator_size, onChange: setNumber( 'separator_size' ) } ) ),
 				sep && el( ColorList, { items: [ { key: 'sep', label: __( 'Separator color', 'marquezy' ), value: opts.separator_color, fallback: opts.text_color, emptyLabel: __( 'Text color', 'marquezy' ), onChange: set( 'separator_color' ) } ] } ) ),
 
-			el( C.PanelBody, { key: 'behavior', title: __( 'Behavior', 'marquezy' ), initialOpen: false },
+			el( C.PanelBody, { key: 'behavior', title: __( 'Position & behavior', 'marquezy' ), initialOpen: false },
 				el( C.SelectControl, Object.assign( {}, CTRL, {
+					label: __( 'Position', 'marquezy' ),
+					help: POSITION_HELP[ opts.position ] || POSITION_HELP.header,
+					value: opts.position || 'header',
+					options: [
+						{ label: __( 'Below header', 'marquezy' ), value: 'header' },
+						{ label: __( 'Top of page', 'marquezy' ), value: 'top' },
+						{ label: __( 'Bottom of screen', 'marquezy' ), value: 'bottom' }
+					],
+					onChange: set( 'position' )
+				} ) ),
+				opts.position !== 'bottom' && el( C.SelectControl, Object.assign( {}, CTRL, {
 					label: __( 'Sticky mode', 'marquezy' ),
 					help: STICKY_HELP[ opts.sticky_mode ],
 					value: opts.sticky_mode,
@@ -1151,15 +1224,32 @@
 					onChange: setFlag( 'pause_button' )
 				} ),
 				/**
-				 * The "Hide on mobile" control (extensions may offer a richer device choice instead).
+				 * The devices control (extensions may replace it).
 				 *
 				 * @param {Element} control
 				 * @param {Object}  ctx
 				 */
 				hooks.applyFilters( 'marquezy.deviceControl',
-					el( C.ToggleControl, { key: 'device', __nextHasNoMarginBottom: true, label: __( 'Hide on mobile', 'marquezy' ), checked: !! opts.hide_mobile, onChange: setFlag( 'hide_mobile' ) } ),
-					ctx ),
-				el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Mobile breakpoint (px)', 'marquezy' ), help: __( 'Also switches to the mobile font size.', 'marquezy' ), value: opts.mobile_breakpoint, min: 320, max: 1920, allowReset: true, resetFallbackValue: data.defaults.mobile_breakpoint, onChange: setNumber( 'mobile_breakpoint' ) } ) ) ),
+					el( C.SelectControl, Object.assign( { key: 'device' }, CTRL, {
+						label: __( 'Show on', 'marquezy' ),
+						value: device,
+						options: DEVICE_OPTIONS,
+						onChange: function ( v ) {
+							update( function ( prev ) {
+								return Object.assign( {}, prev, { opts: Object.assign( {}, prev.opts, { audience_device: v, hide_mobile: 0 } ) } );
+							} );
+						}
+					} ) ),
+					ctx ) ),
+
+			el( C.PanelBody, { key: 'mobile', title: __( 'Mobile', 'marquezy' ), initialOpen: false },
+				el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Mobile breakpoint (px)', 'marquezy' ), help: __( 'Screens up to this width count as mobile. Blocks and shortcodes use it too.', 'marquezy' ), value: opts.mobile_breakpoint, min: 320, max: 1920, allowReset: true, resetFallbackValue: data.defaults.mobile_breakpoint, onChange: setNumber( 'mobile_breakpoint' ) } ) ),
+				device !== 'desktop' && el( Fragment, null,
+					el( C.RangeControl, Object.assign( {}, CTRL, { label: __( 'Font size (px)', 'marquezy' ), value: opts.font_size_mobile, min: 8, max: 72, allowReset: true, resetFallbackValue: data.defaults.font_size_mobile, onChange: setNumber( 'font_size_mobile' ) } ) ),
+					el( MobileRange, { label: __( 'Height (px)', 'marquezy' ), value: opts.height_mobile, same: 0, desktop: opts.height, min: 20, max: 200, onChange: set( 'height_mobile' ) } ),
+					el( MobileRange, { label: __( 'Padding (px)', 'marquezy' ), value: opts.padding_v_mobile, same: -1, desktop: opts.padding_v, min: 0, max: 60, onChange: set( 'padding_v_mobile' ) } ),
+					sep && el( MobileRange, { label: __( 'Separator size (px)', 'marquezy' ), value: opts.separator_size_mobile, same: 0, desktop: opts.separator_size, min: 8, max: 48, onChange: set( 'separator_size_mobile' ) } ),
+					el( MobileRange, { label: __( 'Speed (px/s)', 'marquezy' ), value: opts.speed_mobile, same: 0, desktop: opts.speed, min: 10, max: 300, step: 5, onChange: set( 'speed_mobile' ) } ) ) ),
 
 			el( C.PanelBody, { key: 'schedule', title: __( 'Schedule', 'marquezy' ), initialOpen: !! ( opts.schedule_start || opts.schedule_end ) },
 				/**
@@ -1188,7 +1278,7 @@
 				].filter( Boolean ), ctx ) ),
 
 			el( C.PanelBody, { key: 'advanced', title: __( 'Advanced', 'marquezy' ), initialOpen: false },
-				props.barId === 'main' && el( C.TextControl, Object.assign( {}, CTRL, {
+				props.barId === 'main' && ( opts.position || 'header' ) === 'header' && el( C.TextControl, Object.assign( {}, CTRL, {
 					label: __( 'Header selector', 'marquezy' ),
 					help: __( 'The bar is placed right after this element. Empty = auto-detect.', 'marquezy' ),
 					placeholder: __( 'auto-detect', 'marquezy' ),
@@ -1207,7 +1297,9 @@
 				el( ProPanel, { key: 'pro-dynamic', title: __( 'Dynamic phrases', 'marquezy' ),
 					text: __( 'Latest posts or products as phrases, and the amount left until free shipping.', 'marquezy' ) } ),
 				el( ProPanel, { key: 'pro-frequency', title: __( 'Frequency', 'marquezy' ),
-					text: __( 'Limit how many times each visitor sees the bar.', 'marquezy' ) } )
+					text: __( 'Limit how many times each visitor sees the bar.', 'marquezy' ) } ),
+				el( ProPanel, { key: 'pro-mobile-phrases', title: __( 'Phrases on mobile', 'marquezy' ),
+					text: __( 'Shorter phrases for phones, in every language.', 'marquezy' ) } )
 			] );
 		}
 
@@ -1519,6 +1611,26 @@
 			el( C.Button, { variant: 'secondary', href: data.pro.url, target: '_blank', rel: 'noopener', __next40pxDefaultSize: true }, __( 'Get Pro', 'marquezy' ) ) );
 	}
 
+	/* A mobile value that falls back to the desktop one: empty = "as on desktop", reset clears it. */
+	function MobileRange( props ) {
+		var same = props.value === props.same || props.value === undefined || props.value === null;
+		return el( C.RangeControl, Object.assign( {}, CTRL, {
+			label: props.label,
+			help: same ? __( 'As on desktop.', 'marquezy' ) : undefined,
+			value: same ? undefined : props.value,
+			initialPosition: props.desktop,
+			min: props.min, max: props.max, step: props.step || 1,
+			allowReset: true,
+			resetFallbackValue: undefined,
+			onChange: function ( v ) { props.onChange( typeof v === 'number' && isFinite( v ) ? Math.round( v ) : props.same ); }
+		} ) );
+	}
+	var DEVICE_OPTIONS = [
+		{ label: __( 'All devices', 'marquezy' ), value: 'all' },
+		{ label: __( 'Desktop only', 'marquezy' ), value: 'desktop' },
+		{ label: __( 'Mobile only', 'marquezy' ), value: 'mobile' }
+	];
+
 	/* What the premium version adds (shown only while it is not running). */
 	function ProTab() {
 		var items = [
@@ -1527,7 +1639,8 @@
 			[ __( 'Smarter schedule', 'marquezy' ), __( 'Only at certain hours, and a message after the end instead of an empty spot.', 'marquezy' ) ],
 			[ __( 'Dynamic phrases', 'marquezy' ), __( 'Latest posts or products as phrases, and the amount left until free shipping.', 'marquezy' ) ],
 			[ __( 'Frequency', 'marquezy' ), __( 'Limit how many times each visitor sees a bar.', 'marquezy' ) ],
-			[ __( 'Marquee block', 'marquezy' ), __( 'Schedule with a message after the end, audience rules and motion driven by scrolling.', 'marquezy' ) ]
+			[ __( 'Marquee block', 'marquezy' ), __( 'Schedule with a message after the end, audience rules and motion driven by scrolling.', 'marquezy' ) ],
+			[ __( 'Phrases on mobile', 'marquezy' ), __( 'Shorter phrases for phones, for the bars and every shortcode row.', 'marquezy' ) ]
 		];
 		return el( 'div', { className: 'marquezy-sections' },
 			el( Section, {

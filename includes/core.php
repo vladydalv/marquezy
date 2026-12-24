@@ -29,8 +29,14 @@ function marquezy_default_options(): array {
 		'height'             => 40,
 		'padding_v'          => 0,
 		'z_index'            => 999,
-		'hide_mobile'        => 0,
-		'mobile_breakpoint'  => 768,
+		'hide_mobile'        => 0,        // 1.0/1.1 setting; read as 'device' => 'desktop'
+		'audience_device'    => 'all',    // all | desktop | mobile (by the mobile breakpoint)
+		'mobile_breakpoint'  => 768,      // also used by the Marquee block and the shortcodes
+		'speed_mobile'       => 0,        // 0 = as on desktop
+		'height_mobile'      => 0,        // 0 = as on desktop
+		'padding_v_mobile'   => -1,       // -1 = as on desktop
+		'separator_size_mobile' => 0,     // 0 = as on desktop
+		'position'           => 'header', // header (below the header) | top (above it) | bottom (fixed to the bottom of the screen)
 		'sticky_mode'        => 'scroll', // scroll | always | smart
 		'header_selector'    => '',       // empty = auto-detect
 		'close_button'       => 0,
@@ -433,6 +439,24 @@ function marquezy_bar_closed_class( array $bar ): string {
 }
 
 /**
+ * Devices a bar shows on: 'all', 'desktop' or 'mobile' (settings saved before 1.2.0 may still say "Hide on mobile").
+ */
+function marquezy_bar_device( array $bar ): string {
+	$device = (string) ( $bar['audience_device'] ?? 'all' );
+	if ( in_array( $device, [ 'desktop', 'mobile' ], true ) ) {
+		return $device;
+	}
+	return empty( $bar['hide_mobile'] ) ? 'all' : 'desktop';
+}
+
+/**
+ * The site's mobile breakpoint in px (the global bar's setting; used by blocks and shortcodes too).
+ */
+function marquezy_mobile_breakpoint(): int {
+	return (int) ( marquezy_get_options()['mobile_breakpoint'] ?? 768 ) ?: 768;
+}
+
+/**
  * Separator markup placed after every frame (the last one closes the loop seamlessly).
  */
 function marquezy_get_separator_html( string $sep ): string {
@@ -535,7 +559,13 @@ function marquezy_options_schema(): array {
 			'padding_v'          => $int,
 			'z_index'            => $int,
 			'hide_mobile'        => $int,
+			'audience_device'    => [ 'type' => 'string', 'enum' => [ 'all', 'desktop', 'mobile' ] ],
 			'mobile_breakpoint'  => $int,
+			'speed_mobile'       => $int,
+			'height_mobile'      => $int,
+			'padding_v_mobile'   => $int,
+			'separator_size_mobile' => $int,
+			'position'           => [ 'type' => 'string', 'enum' => [ 'header', 'top', 'bottom' ] ],
 			'sticky_mode'        => [ 'type' => 'string', 'enum' => [ 'scroll', 'always', 'smart' ] ],
 			'header_selector'    => $string,
 			'close_button'       => $int,
@@ -617,8 +647,25 @@ function marquezy_sanitize_options( $input ): array {
 	$c['height']            = $int( 'height', 20, 200 );
 	$c['padding_v']         = $int( 'padding_v', 0, 60 );
 	$c['z_index']           = $int( 'z_index', 1, 2147483647 );
-	$c['hide_mobile']       = empty( $input['hide_mobile'] ) ? 0 : 1;
+	// Devices: the 1.0/1.1 "Hide on mobile" becomes "Desktop only".
+	$c['audience_device']   = $enum( 'audience_device', [ 'all', 'desktop', 'mobile' ] );
+	if ( 'all' === $c['audience_device'] && ! empty( $input['hide_mobile'] ) ) {
+		$c['audience_device'] = 'desktop';
+	}
+	$c['hide_mobile']       = 0;
 	$c['mobile_breakpoint'] = $int( 'mobile_breakpoint', 320, 1920 );
+	// Mobile values; 0 (-1 for the padding) = as on desktop.
+	$optional = static function ( string $key, int $min, int $max, int $same ) use ( $input ): int {
+		if ( ! isset( $input[ $key ] ) || ! is_numeric( $input[ $key ] ) || (int) $input[ $key ] === $same ) {
+			return $same;
+		}
+		return max( $min, min( $max, (int) $input[ $key ] ) );
+	};
+	$c['speed_mobile']          = $optional( 'speed_mobile', 10, 300, 0 );
+	$c['height_mobile']         = $optional( 'height_mobile', 20, 200, 0 );
+	$c['padding_v_mobile']      = $optional( 'padding_v_mobile', 0, 60, -1 );
+	$c['separator_size_mobile'] = $optional( 'separator_size_mobile', 8, 48, 0 );
+	$c['position']          = $enum( 'position', [ 'header', 'top', 'bottom' ] );
 	$c['sticky_mode']       = $enum( 'sticky_mode', [ 'scroll', 'always', 'smart' ] );
 	$c['header_selector']   = trim( str_replace( [ '<', '>', '{', '}', ';' ], '', sanitize_text_field( $input['header_selector'] ?? '' ) ) );
 	$c['close_button']      = empty( $input['close_button'] ) ? 0 : 1;
@@ -808,6 +855,10 @@ function marquezy_get_admin_data(): array {
 		'shortcodeNextId'      => (int) get_option( 'marquezy_shortcodes_next_id', 1 ),
 		'shortcodeDefaults'    => marquezy_shortcode_defaults(),
 		'shortcodeRowDefaults' => marquezy_shortcode_row_defaults(),
+		'mobileBreakpoint'     => marquezy_mobile_breakpoint(),
+		// Keys the shortcodes option accepts (others, e.g. left by a deactivated extension, are not sent back).
+		'shortcodeKeys'        => array_keys( marquezy_shortcodes_schema()['items']['properties'] ),
+		'shortcodeRowKeys'     => array_keys( marquezy_shortcodes_schema()['items']['properties']['rows']['items']['properties'] ),
 		'rowPresets'           => marquezy_row_presets(),
 		'blockEditorUrl' => admin_url( 'post-new.php?post_type=page' ),
 		'dates'      => [
@@ -904,14 +955,23 @@ function marquezy_visible_bars(): array {
 }
 
 /**
+ * Visible bars in one position: 'header' (below the header, the default), 'top' or 'bottom'.
+ *
+ * @return array[]
+ */
+function marquezy_bars_at( string $position ): array {
+	return array_values( array_filter( marquezy_visible_bars(), static function ( $bar ) use ( $position ) {
+		return $position === ( $bar['position'] ?? 'header' );
+	} ) );
+}
+
+/**
  * Bars placed below the header (the default position).
  *
  * @return array[]
  */
 function marquezy_header_bars(): array {
-	return array_values( array_filter( marquezy_visible_bars(), static function ( $bar ) {
-		return 'header' === ( $bar['position'] ?? 'header' );
-	} ) );
+	return marquezy_bars_at( 'header' );
 }
 
 /**
@@ -986,12 +1046,22 @@ add_action( 'wp_enqueue_scripts', function () {
 	// Media queries can't read custom properties, so each bar's breakpoint is printed here.
 	$css = '';
 	foreach ( $bars as $bar ) {
-		$id   = '#' . marquezy_bar_dom_id( $bar );
-		$css .= sprintf(
-			'@media (max-width:%1$dpx){%2$s{font-size:var(--marquezy-fs-m)}%2$s.marquezy-bar--hide-mobile{display:none!important}}',
-			(int) $bar['mobile_breakpoint'] ?: 768,
-			$id
-		);
+		$id     = '#' . marquezy_bar_dom_id( $bar );
+		$bp     = (int) $bar['mobile_breakpoint'] ?: 768;
+		$mobile = 'font-size:var(--marquezy-fs-m);';
+		if ( (int) ( $bar['height_mobile'] ?? 0 ) > 0 ) {
+			$mobile .= '--marquezy-h:' . (int) $bar['height_mobile'] . 'px!important;';
+		}
+		if ( (int) ( $bar['padding_v_mobile'] ?? -1 ) >= 0 ) {
+			$mobile .= '--marquezy-pv:' . (int) $bar['padding_v_mobile'] . 'px!important;';
+		}
+		if ( (int) ( $bar['separator_size_mobile'] ?? 0 ) > 0 ) {
+			$mobile .= '--marquezy-sep-size:' . (int) $bar['separator_size_mobile'] . 'px!important;';
+		}
+		$css .= sprintf( '@media (max-width:%1$dpx){%2$s{%3$s}%2$s.marquezy-bar--hide-mobile,%2$s.marquezy-bar--only-desktop{display:none!important}}', $bp, $id, $mobile );
+		if ( 'mobile' === marquezy_bar_device( $bar ) ) {
+			$css .= sprintf( '@media (min-width:%1$dpx){%2$s{display:none!important}}', $bp + 1, $id );
+		}
 		if ( $bar['close_button'] ) {
 			$css .= '.' . marquezy_bar_closed_class( $bar ) . ' ' . $id . '{display:none!important}';
 		}
@@ -1041,9 +1111,15 @@ function marquezy_get_marquee_html( $bar, string $position = 'header' ): string 
 		$style .= $prop . ':' . $value . ';';
 	}
 
-	$classes = [ 'marquezy-bar', 'marquezy-loop', 'marquezy-hover-pause', 'marquezy-bar--' . $o['sticky_mode'] ];
-	if ( $o['hide_mobile'] ) {
-		$classes[] = 'marquezy-bar--hide-mobile';
+	$where  = in_array( $o['position'] ?? 'header', [ 'top', 'bottom' ], true ) ? $o['position'] : 'header';
+	$sticky = 'bottom' === $where ? 'scroll' : $o['sticky_mode']; // fixed to the bottom of the screen: sticky modes do not apply
+
+	$classes = [ 'marquezy-bar', 'marquezy-loop', 'marquezy-hover-pause', 'marquezy-bar--' . $sticky ];
+	if ( 'header' !== $where ) {
+		$classes[] = 'marquezy-bar--pos-' . $where;
+	}
+	if ( 'all' !== marquezy_bar_device( $bar ) ) {
+		$classes[] = 'marquezy-bar--only-' . marquezy_bar_device( $bar );
 	}
 	$controls = '';
 	if ( $o['pause_button'] ) {
@@ -1076,7 +1152,9 @@ function marquezy_get_marquee_html( $bar, string $position = 'header' ): string 
 		'aria-label'            => __( 'Announcements', 'marquezy' ),
 		'data-marquezy-pos'     => $position,
 		'data-marquezy-speed'   => (int) $o['speed'],
-		'data-marquezy-sticky'  => $o['sticky_mode'],
+		'data-marquezy-speed-mobile' => (int) ( $o['speed_mobile'] ?? 0 ) > 0 ? (int) $o['speed_mobile'] : null,
+		'data-marquezy-bp'      => (int) ( $o['speed_mobile'] ?? 0 ) > 0 ? ( (int) $o['mobile_breakpoint'] ?: 768 ) : null,
+		'data-marquezy-sticky'  => $sticky,
 		'data-marquezy-header'  => $o['header_selector'],
 		'data-marquezy-persist' => $o['close_persist'],
 		'data-marquezy-hash'    => marquezy_bar_hash( $bar ),
@@ -1176,6 +1254,56 @@ add_action( 'wp_footer', function () {
 	echo marquezy_render_once( 'footer' ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in marquezy_get_marquee_html().
 } );
 
+/*
+ * Top (above the header) and bottom (fixed to the bottom of the screen).
+ */
+
+/**
+ * Markup of the bars at the top or the bottom — once per position and request.
+ *
+ * @param string $position   'top' or 'bottom'.
+ * @param string $printed_at 'header', 'body' or 'footer': where the markup is printed.
+ */
+function marquezy_render_at_once( string $position, string $printed_at ): string {
+	static $done = [];
+	if ( ! empty( $done[ $position ] ) ) {
+		return '';
+	}
+	$html = '';
+	foreach ( marquezy_bars_at( $position ) as $bar ) {
+		$html .= marquezy_get_marquee_html( $bar, $position );
+	}
+	if ( '' === $html ) {
+		return '';
+	}
+	$done[ $position ] = true;
+	// Themes without wp_body_open(): the browser moves top bars to the start of <body>.
+	return 'footer' === $printed_at && 'top' === $position
+		? str_replace( 'data-marquezy-pos="top"', 'data-marquezy-pos="top" data-marquezy-move="top"', $html )
+		: $html;
+}
+
+/* Top, block themes: before the header template part. */
+add_filter( 'render_block_core/template-part', function ( $block_content, $block ) {
+	if ( is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+		return $block_content;
+	}
+	$attrs     = $block['attrs'] ?? [];
+	$is_header = 'header' === ( $attrs['area'] ?? '' ) || 'header' === ( $attrs['tagName'] ?? '' ) || 'header' === ( $attrs['slug'] ?? '' );
+	return $is_header ? marquezy_render_at_once( 'top', 'header' ) . $block_content : $block_content;
+}, 9, 2 );
+
+/* Top, classic themes: the start of <body>. */
+add_action( 'wp_body_open', function () {
+	echo marquezy_render_at_once( 'top', 'body' ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in marquezy_get_marquee_html().
+}, 1 );
+
+/* Bottom (and top in themes without wp_body_open()). */
+add_action( 'wp_footer', function () {
+	echo marquezy_render_at_once( 'top', 'footer' );    // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in marquezy_get_marquee_html().
+	echo marquezy_render_at_once( 'bottom', 'footer' ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in marquezy_get_marquee_html().
+}, 5 );
+
 /* ══════════════════════════════════════════════════
  * 11. Settings link on plugins page
  * ══════════════════════════════════════════════════ */
@@ -1200,6 +1328,18 @@ add_filter( 'plugin_action_links_' . MARQUEZY_PLUGIN_BASENAME, function ( $links
  * ══════════════════════════════════════════════════ */
 add_action( 'init', function () {
 	wp_register_style( 'marquezy', MARQUEZY_PLUGIN_URL . 'assets/css/marquee.css', [], MARQUEZY_VERSION );
+	// The site's mobile breakpoint (media queries can't read custom properties): devices, and the
+	// shortcode rows' own mobile values (set as custom properties on each row).
+	$bp = marquezy_mobile_breakpoint();
+	wp_add_inline_style( 'marquezy', sprintf(
+		'@media (max-width:%1$dpx){.marquezy-only-desktop{display:none!important}'
+		. '.marquezy-row[style*="--marquezy-fs-m:"]{font-size:var(--marquezy-fs-m)!important}'
+		. '.marquezy-row[style*="--marquezy-pad-m:"]{padding-block:var(--marquezy-pad-m)!important}'
+		. '.marquezy-row[style*="--marquezy-sep-size-m:"]{--marquezy-sep-size:var(--marquezy-sep-size-m)!important}}'
+		. '@media (min-width:%2$dpx){.marquezy-only-mobile{display:none!important}}',
+		$bp,
+		$bp + 1
+	) );
 	wp_register_script( 'marquezy', MARQUEZY_PLUGIN_URL . 'assets/js/marquee.js', [], MARQUEZY_VERSION, [
 		'strategy'  => 'defer',
 		'in_footer' => true,
@@ -1458,8 +1598,10 @@ function marquezy_render_global_row( bool $pause ): string {
 		$o['separator_color'] ? '--marquezy-sep-color:' . $o['separator_color'] . ';' : ''
 	);
 
-	$attrs = [
-		'class'               => 'marquezy-row marquezy-row--global marquezy-loop marquezy-row--left' . ( $pause ? ' marquezy-hover-pause' : '' ),
+	$device = marquezy_bar_device( marquezy_main_bar() );
+	$attrs  = [
+		'class'               => 'marquezy-row marquezy-row--global marquezy-loop marquezy-row--left' . ( $pause ? ' marquezy-hover-pause' : '' )
+			. ( 'all' !== $device ? ' marquezy-bar--only-' . $device . ' marquezy-only-' . $device : '' ),
 		'style'               => $style,
 		'data-marquezy-speed' => (int) $o['speed'],
 	];
@@ -1526,6 +1668,9 @@ function marquezy_shortcode_row_defaults(): array {
 		'shadowY'      => 8,
 		'shadowBlur'   => 24,
 		'shadowSpread' => 0,
+		'fontSizeMobile'      => 0,  // 0 = as on desktop
+		'paddingMobile'       => -1, // -1 = as on desktop
+		'separatorSizeMobile' => 0,  // 0 = as on desktop
 		'phrases'      => [],
 	];
 }
@@ -1540,6 +1685,10 @@ function marquezy_shortcode_defaults(): array {
 		'speed'          => 60,
 		'rowGap'         => 0,
 		'pauseOnHover'   => true,
+		'closeButton'    => false,
+		'closePersist'   => 'session', // session | day | week
+		'device'         => 'all',     // all | desktop | mobile (by the site's mobile breakpoint)
+		'speedMobile'    => 0,         // 0 = as on desktop
 		'rows'           => [],
 	];
 }
@@ -1568,10 +1717,13 @@ function marquezy_shortcodes_schema(): array {
 			'shadowY'      => $int,
 			'shadowBlur'   => $int,
 			'shadowSpread' => $int,
+			'fontSizeMobile'      => $int,
+			'paddingMobile'       => $int,
+			'separatorSizeMobile' => $int,
 			'phrases'      => [ 'type' => 'array', 'items' => $str ],
 		],
 	];
-	return [
+	$schema = [
 		'type'  => 'array',
 		'items' => [
 			'type'                 => 'object',
@@ -1585,10 +1737,21 @@ function marquezy_shortcodes_schema(): array {
 				'speed'          => $int,
 				'rowGap'         => $int,
 				'pauseOnHover'   => [ 'type' => 'boolean' ],
+				'closeButton'    => [ 'type' => 'boolean' ],
+				'closePersist'   => [ 'type' => 'string', 'enum' => [ 'session', 'day', 'week' ] ],
+				'device'         => [ 'type' => 'string', 'enum' => [ 'all', 'desktop', 'mobile' ] ],
+				'speedMobile'    => $int,
 				'rows'           => [ 'type' => 'array', 'items' => $row, 'maxItems' => 3 ],
 			],
 		],
 	];
+	/**
+	 * Schema of the shortcodes option (extensions add their own keys to items.properties
+	 * and items.properties.rows.items.properties).
+	 *
+	 * @param array $schema
+	 */
+	return (array) apply_filters( 'marquezy_shortcodes_schema', $schema );
 }
 
 add_action( 'init', function () {
@@ -1615,6 +1778,10 @@ function marquezy_sanitize_shortcodes( $input ): array {
 			'speed'          => (int) marquezy_block_number( $item['speed'] ?? 60, 10, 300, 60 ),
 			'rowGap'         => (int) marquezy_block_number( $item['rowGap'] ?? 0, 0, 80, 0 ),
 			'pauseOnHover'   => isset( $item['pauseOnHover'] ) ? ! empty( $item['pauseOnHover'] ) : true,
+			'closeButton'    => ! empty( $item['closeButton'] ),
+			'closePersist'   => in_array( $item['closePersist'] ?? '', [ 'session', 'day', 'week' ], true ) ? $item['closePersist'] : 'session',
+			'device'         => in_array( $item['device'] ?? '', [ 'desktop', 'mobile' ], true ) ? $item['device'] : 'all',
+			'speedMobile'    => empty( $item['speedMobile'] ) ? 0 : (int) marquezy_block_number( $item['speedMobile'], 10, 300, 60 ),
 			'rows'           => [],
 		];
 		foreach ( array_slice( (array) ( $item['rows'] ?? [] ), 0, 3 ) as $row ) {
@@ -1644,8 +1811,18 @@ function marquezy_sanitize_shortcodes( $input ): array {
 				'shadowY'      => (int) marquezy_block_number( $row['shadowY'] ?? 8, -60, 60, 8 ),
 				'shadowBlur'   => (int) marquezy_block_number( $row['shadowBlur'] ?? 24, 0, 120, 24 ),
 				'shadowSpread' => (int) marquezy_block_number( $row['shadowSpread'] ?? 0, -40, 40, 0 ),
+				'fontSizeMobile'      => empty( $row['fontSizeMobile'] ) ? 0 : (int) marquezy_block_number( $row['fontSizeMobile'], 8, 200, 16 ),
+				'paddingMobile'       => isset( $row['paddingMobile'] ) && is_numeric( $row['paddingMobile'] ) && (int) $row['paddingMobile'] >= 0 ? (int) marquezy_block_number( $row['paddingMobile'], 0, 120, 12 ) : -1,
+				'separatorSizeMobile' => empty( $row['separatorSizeMobile'] ) ? 0 : (int) marquezy_block_number( $row['separatorSizeMobile'], 8, 64, 16 ),
 				'phrases'      => $phrases,
 			];
+			/**
+			 * A shortcode row after sanitizing (extensions sanitize their own keys from $raw here).
+			 *
+			 * @param array $clean
+			 * @param array $raw
+			 */
+			$c['rows'][ count( $c['rows'] ) - 1 ] = (array) apply_filters( 'marquezy_sanitize_shortcode_row', end( $c['rows'] ), $row );
 		}
 		// Unique positive ids (new items come with 0).
 		if ( ! $c['id'] || isset( $used[ $c['id'] ] ) ) {
@@ -1723,6 +1900,16 @@ function marquezy_render_shortcode_row( array $row, bool $pause ): string {
 	if ( isset( $row['padding'] ) ) {
 		$style .= 'padding-block:' . (int) $row['padding'] . 'px;';
 	}
+	// Mobile values: custom properties, applied below the site's breakpoint by the stylesheet.
+	if ( ! empty( $row['fontSizeMobile'] ) ) {
+		$style .= '--marquezy-fs-m:' . (int) $row['fontSizeMobile'] . 'px;';
+	}
+	if ( isset( $row['paddingMobile'] ) && (int) $row['paddingMobile'] >= 0 ) {
+		$style .= '--marquezy-pad-m:' . (int) $row['paddingMobile'] . 'px;';
+	}
+	if ( ! empty( $row['separatorSizeMobile'] ) ) {
+		$style .= '--marquezy-sep-size-m:' . (int) $row['separatorSizeMobile'] . 'px;';
+	}
 	if ( ! empty( $row['shadow'] ) ) {
 		$style .= sprintf(
 			'box-shadow:%dpx %dpx %dpx %dpx %s;',
@@ -1775,6 +1962,20 @@ add_shortcode( 'marquezy', function ( $atts ) {
 			: '';
 	}
 
+	/**
+	 * A shortcode's markup (extensions may render it differently, e.g. per device).
+	 *
+	 * @param string $html
+	 * @param array  $config
+	 */
+	return (string) apply_filters( 'marquezy_shortcode_html', marquezy_render_shortcode_config( $config ), $config );
+} );
+
+/**
+ * Markup of a shortcode from its settings ('' when there is nothing to show).
+ */
+function marquezy_render_shortcode_config( array $config ): string {
+	$config = wp_parse_args( $config, marquezy_shortcode_defaults() );
 	$rows     = '';
 	$rendered = 0;
 	$max      = 'cross' === $config['layout'] ? 2 : 3; // crossing = exactly two rows
@@ -1796,7 +1997,7 @@ add_shortcode( 'marquezy', function ( $atts ) {
 	$vars = '--marquezy-row-gap:' . (int) $config['rowGap'] . 'px;';
 
 	marquezy_enqueue_front_assets();
-	return marquezy_layout_html(
+	$html = marquezy_layout_html(
 		$layout,
 		marquezy_block_number( $config['angle'], -10, 10, 4 ),
 		(int) marquezy_block_number( $config['crossPoint'], -40, 40, 0 ),
@@ -1805,7 +2006,59 @@ add_shortcode( 'marquezy', function ( $atts ) {
 		$rows,
 		'marquezy-block--shortcode'
 	);
-} );
+	// Own speed below the site's breakpoint.
+	if ( ! empty( $config['speedMobile'] ) ) {
+		$html = preg_replace( '/^<div /', '<div data-marquezy-speed-mobile="' . esc_attr( marquezy_css_number( (float) $config['speedMobile'] ) ) . '" data-marquezy-bp="' . marquezy_mobile_breakpoint() . '" ', $html, 1 );
+	}
+	if ( ! empty( $config['closeButton'] ) ) {
+		$html = marquezy_shortcode_closable( $html, $config, $layout );
+	}
+	$device = in_array( $config['device'] ?? '', [ 'desktop', 'mobile' ], true ) ? $config['device'] : 'all';
+	return 'all' === $device ? $html : '<div class="marquezy-only-' . $device . '">' . $html . '</div>';
+}
+
+
+/**
+ * A shortcode with a close button: the button, the visitor's "closed" state (remembered per content,
+ * like the bar's), and an inline check that removes it before it is painted once closed.
+ */
+function marquezy_shortcode_closable( string $html, array $config, string $layout ): string {
+	$phrases = [];
+	foreach ( (array) $config['rows'] as $row ) {
+		$phrases = array_merge( $phrases, (array) ( $row['phrases'] ?? [] ) );
+	}
+	$hash    = substr( md5( implode( "\n", $phrases ) ), 0, 10 );
+	$key     = 'marquezy_closed_sc_' . (int) $config['id'];
+	$persist = in_array( $config['closePersist'] ?? '', [ 'day', 'week' ], true ) ? $config['closePersist'] : 'session';
+
+	$button = '<button type="button" class="marquezy-control marquezy-close marquezy-block-close" aria-label="' . esc_attr__( 'Close announcements', 'marquezy' ) . '">'
+		. '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+		. '</button>';
+
+	// The button takes the first row's colors.
+	$first = (array) ( $config['rows'][0] ?? [] );
+	$style = '';
+	foreach ( [ 'bg' => '--marquezy-close-bg', 'text' => '--marquezy-close-color' ] as $field => $prop ) {
+		$color = marquezy_sanitize_color( $first[ $field ] ?? '' );
+		if ( '' !== $color ) {
+			$style .= $prop . ':' . $color . ';';
+		}
+	}
+
+	$attrs = marquezy_html_attributes( [
+		'class'                 => 'marquezy-closable marquezy-closable--' . $layout,
+		'style'                 => $style ?: null,
+		'data-marquezy-key'     => $key,
+		'data-marquezy-hash'    => $hash,
+		'data-marquezy-persist' => $persist,
+	] );
+	// Stored value: "<hash>" (session) or "<hash>|<expires ms>" (day/week), as for the bars.
+	$check = wp_get_inline_script_tag(
+		'(function(s){try{var w=s.previousElementSibling,k=' . wp_json_encode( $key ) . ',h=' . wp_json_encode( $hash ) . ',l=(localStorage.getItem(k)||"").split("|");'
+		. 'if(w&&(sessionStorage.getItem(k)===h||(l[0]===h&&Date.now()<+l[1])))w.remove();}catch(e){}})(document.currentScript);'
+	);
+	return '<div' . $attrs . '>' . $html . $button . '</div>' . $check;
+}
 
 /* Load CSS in <head> when the shortcode is in the post content (builders that store content elsewhere get it enqueued late). */
 add_action( 'wp_enqueue_scripts', function () {

@@ -4,7 +4,7 @@
  * Plugin Name:       Marquezy – Marquee Block & Announcement Bar
  * Plugin URI:        https://www.spacenerd.space/marquezy/
  * Description:       Announcement bar below the header, a Marquee block and a shortcode builder: 1–3 scrolling rows, straight, tilted or crossed.
- * Version:           1.1.0
+ * Version:           1.2.0
  * Requires at least: 6.3
  * Requires PHP:      7.4
  * Author:            Vlad Zelinskyi
@@ -65,7 +65,7 @@ if ( function_exists( 'marquezy_fs' ) ) {
         marquezy_fs();
         do_action( 'marquezy_fs_loaded' );
     }
-    define( 'MARQUEZY_VERSION', '1.1.0' );
+    define( 'MARQUEZY_VERSION', '1.2.0' );
     define( 'MARQUEZY_PLUGIN_FILE', __FILE__ );
     define( 'MARQUEZY_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
     define( 'MARQUEZY_PLUGIN_URL', plugin_dir_url( __FILE__ ) );

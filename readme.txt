@@ -1,11 +1,11 @@
 === Marquezy – Marquee Block & Announcement Bar ===
-Contributors: wpspacenerd
+Contributors: wpspacenerd, freemius
 Donate link: https://www.spacenerd.space/
 Tags: marquee, announcement bar, ticker, scrolling text, shortcode
 Requires at least: 6.3
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -13,7 +13,7 @@ Announcement bar, Marquee block and shortcode builder: 1–3 seamless scrolling 
 
 == Description ==
 
-Marquezy adds seamless scrolling text to your site — as an announcement bar below the header, as a block, or as a shortcode for page builders. The loop is pure CSS: no jumps, no rewinds, and nothing runs while it is out of view.
+Marquezy adds seamless scrolling text to your site — as an announcement bar (below the header, at the very top or at the bottom of the screen), as a block, or as a shortcode for page builders. The loop is pure CSS: no jumps, no rewinds, and nothing runs while it is out of view.
 
 = Announcement bar =
 
@@ -22,7 +22,8 @@ Configured on **Settings → Marquezy**, with a live preview.
 * **Phrases** — a numbered list; each phrase has its own field with bold, italic and links (with a search of your pages). Enter adds the next phrase.
 * **Where to show** — entire site, only on selected pages, everywhere except selected pages, or only where you place it yourself. Conditions: specific pages and posts, post types, categories/tags/terms and special pages (front page, blog, archives, search, 404).
 * **Sticky modes** — scrolls with the content, always visible, or "smart" (follows a header that hides on scroll).
-* **Placement** — right after the header: in block themes on the server (no layout shift), in classic themes after the detected header or a CSS selector of your choice.
+* **Mobile** — show on all devices, desktop only or mobile only; own font size, height, padding, separator size and speed on phones.
+* **Placement** — below the header, above it at the very top of the page, or fixed to the bottom of the screen. Below the header, block themes get the bar on the server (no layout shift); classic themes after the detected header or a CSS selector of your choice.
 * **Schedule** — a start and an end date; write `{countdown}` in a phrase to show the time left until the end. Checked in the browser too, so cached pages follow the clock.
 * Close button (remembered per content — a new announcement shows again), optional pause button, hide on mobile with a custom breakpoint and a separate mobile font size.
 
@@ -38,7 +39,7 @@ Configured on **Settings → Marquezy**, with a live preview.
 
 = Shortcode builder =
 
-For page builders (Elementor, Divi, WPBakery…) and the Classic editor. Build a marquee with the same options as the block and a live preview, save it and paste `[marquezy id="3"]` anywhere. `[marquezy]` without an id shows the announcement bar.
+For page builders (Elementor, Divi, WPBakery…) and the Classic editor. Build a marquee with the same options as the block and a live preview, save it and paste `[marquezy id="3"]` anywhere. `[marquezy]` without an id shows the announcement bar. Each shortcode can have a close button, show on all devices, desktop only or mobile only, and use its own speed, font size, padding and separator size on phones.
 
 = Light and accessible =
 
@@ -59,7 +60,8 @@ Everything above is free. Marquezy Pro (Settings → Marquezy → Pro) adds:
 * schedule by hours and a message after the end;
 * dynamic phrases: latest posts or products, amount left until free shipping;
 * view limits per visitor;
-* schedule, audience and scroll-driven motion for the Marquee block.
+* schedule, audience and scroll-driven motion for the Marquee block;
+* phrases on mobile: shorter text for phones, for the bars and every shortcode row.
 
 [Compare plans and prices](https://www.spacenerd.space/marquezy/#pricing)
 
@@ -100,6 +102,14 @@ Marquezy uses the [Freemius](https://freemius.com/) SDK for licensing and update
 5. Crossed layout: two rows crossing, with an adjustable crossing point.
 
 == Changelog ==
+
+= 1.2.0 =
+* New: position of the announcement bar — below the header, at the very top of the page, or fixed to the bottom of the screen (Settings → Marquezy → Position & behavior).
+* New: close button for shortcodes (optional, per shortcode); closing is remembered like the bar's.
+* New: devices — the bar and each shortcode can show on all devices, desktop only or mobile only ("Hide on mobile" becomes "Desktop only").
+* New: mobile settings — font size, height, padding, separator size and speed on phones, for the bar and the shortcodes.
+* New in Pro: phrases on mobile for the bars and the shortcode rows.
+* Fixed: copying a whole phrase on the settings page put nothing on the clipboard.
 
 = 1.1.0 =
 * New: Marquezy Pro, the optional premium version (Settings → Marquezy → Pro). Everything from 1.0.0 stays free.

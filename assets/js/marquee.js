@@ -339,8 +339,58 @@
 	/* ═══════════════════════════════════════
 	 * BOOT
 	 * ═══════════════════════════════════════ */
+	// Themes without wp_body_open(): top bars were printed in the footer.
+	document.querySelectorAll('[data-marquezy-move="top"]').forEach(function (bar) {
+		if (document.body.firstElementChild !== bar) document.body.prepend(bar);
+	});
+
 	var bars = document.querySelectorAll('.marquezy-bar');
 	for (var b = 0; b < bars.length; b++) initBar(bars[b]);
+
+	// Shortcodes with a close button. The inline check after each one already removed those closed
+	// before; this repeats it where builders strip inline scripts.
+	function storedClosed(k, hash) {
+		try {
+			var l = (localStorage.getItem(k) || '').split('|');
+			return sessionStorage.getItem(k) === hash || (l[0] === hash && Date.now() < +l[1]);
+		} catch (e) { return false; }
+	}
+	function initClosable(wrap) {
+		if (wrap.__marquezyClosable) return;
+		wrap.__marquezyClosable = true;
+		var k       = wrap.getAttribute('data-marquezy-key') || '';
+		var hash    = wrap.getAttribute('data-marquezy-hash') || '';
+		var persist = wrap.getAttribute('data-marquezy-persist') || 'session';
+		if (storedClosed(k, hash)) { wrap.remove(); return; }
+		var btn = wrap.querySelector('.marquezy-block-close');
+		if (!btn) return;
+		btn.addEventListener('click', function (e) {
+			e.preventDefault();
+			try {
+				if (persist === 'session') sessionStorage.setItem(k, hash);
+				else localStorage.setItem(k, hash + '|' + (Date.now() + (persist === 'week' ? 7 : 1) * 864e5));
+			} catch (err) { /* storage blocked */ }
+			wrap.remove();
+		}, { once: true });
+	}
+	document.querySelectorAll('.marquezy-closable').forEach(initClosable);
+
+	// Bottom bars cover the end of the page — a spacer as tall as the visible one keeps it reachable.
+	var bottoms = Array.prototype.slice.call(document.querySelectorAll('.marquezy-bar--pos-bottom'));
+	if (bottoms.length && typeof ResizeObserver !== 'undefined') {
+		var spacer = document.createElement('div');
+		spacer.className = 'marquezy-bottom-spacer';
+		spacer.setAttribute('aria-hidden', 'true');
+		document.body.appendChild(spacer);
+		var syncSpacer = function () {
+			var h = 0;
+			bottoms.forEach(function (bar) { if (bar.isConnected) h = Math.max(h, bar.offsetHeight); });
+			spacer.style.setProperty('--marquezy-bottom-space', h + 'px');
+		};
+		var spacerRo = new ResizeObserver(syncSpacer);
+		bottoms.forEach(function (bar) { spacerRo.observe(bar); });
+		new MutationObserver(syncSpacer).observe(document.body, { childList: true });
+	}
 	window.marquezy.initBar = initBar;
 	window.marquezy.removeBar = function (el) {
 		if (el && el.__marquezyRemove) el.__marquezyRemove(); else if (el) el.remove();
@@ -352,6 +402,8 @@
 			if (!loops[i].__marquezyDestroy) initLoop(loops[i]);
 		}
 		if (scope.matches && scope.matches('.marquezy-row.marquezy-loop') && !scope.__marquezyDestroy) initLoop(scope);
+		if (scope.querySelectorAll) scope.querySelectorAll('.marquezy-closable').forEach(initClosable);
+		if (scope.matches && scope.matches('.marquezy-closable')) initClosable(scope);
 	}
 	initRows(document);
 
